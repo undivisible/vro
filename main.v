@@ -1063,7 +1063,11 @@ fn draw_slice(mut e EditorConfig, mut ab strings.Builder, render string, filerow
 		return
 	}
 	if e.hl_syn.rules.len > 0 && !e.hl_disable {
-		carry_in := if filerow < e.hl_carry_enter.len { e.hl_carry_enter[filerow] } else { []bool{} }
+		carry_in := if filerow < e.hl_carry_enter.len {
+			e.hl_carry_enter[filerow]
+		} else {
+			[]bool{}
+		}
 		row := e.rows[filerow]
 		if !row.hl_cached {
 			owners, groups, _ := hl_fill_owners(mut e.hl_syn, render, carry_in)
@@ -1649,7 +1653,11 @@ fn editor_run_command(mut e EditorConfig, input string) bool {
 			return false
 		}
 		'wq' {
-			saved := if args.len > 0 { editor_save_to_path(mut e, args) } else { editor_save(mut e) }
+			saved := if args.len > 0 {
+				editor_save_to_path(mut e, args)
+			} else {
+				editor_save(mut e)
+			}
 			if !saved {
 				return true
 			}
