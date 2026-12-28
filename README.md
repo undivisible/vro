@@ -101,7 +101,8 @@ After you publish a release tag (e.g. `v1.0.0`), refresh the tap: `./scripts/pri
 - `Ctrl-N`: cycle buffer word completions (longer words sharing prefix)
 - `Ctrl-C` / `Ctrl-X` / `Ctrl-V`: copy, cut, and paste with the system clipboard, falling back to vro's internal clipboard
 - `Ctrl-Z` / `Ctrl-Y`: undo and redo
-- `Tab`: indent with spaces; on `.html`/`.htm` buffers, expands a lone tag at end-of-line (emmet-lite)
+- `Tab`: expand an Emmet abbreviation when configured, expand a lone HTML tag, or indent with spaces
+- In `.v` and `.vsh` files, typing `(`, `[`, `{`, `'` or `"` inserts its partner. Type the closer to step over it or press Backspace inside an empty pair to remove both.
 - `Backspace` / `Delete`: delete character, or delete selected text
 - `Ctrl-Delete`: delete next word
 - `Ctrl-W` / `Option-Delete`: delete previous word
@@ -109,6 +110,20 @@ After you publish a release tag (e.g. `v1.0.0`), refresh the tap: `./scripts/pri
 - `Shift-Arrows`: extend selection when the terminal sends shifted arrow keys
 - `Enter`: new line
 - Mouse: terminals with SGR mode (most modern terminals): left click moves cursor; drag selects text; double-click selects word; triple-click selects sentence; wheel scrolls (`VRO_NO_MOUSE=1` disables)
+
+## Optional Emmet expansion
+
+vro can expand a lone tag like `div` in `.html` and `.htm` files without extra tools. For HTML and CSS abbreviations, install the optional [Emmet](https://github.com/emmetio/emmet) adapter with Bun. From the repository root on macOS or Linux:
+
+```sh
+bun install --cwd contrib/emmet --frozen-lockfile --ignore-scripts
+export VRO_EMMET="$PWD/contrib/emmet/expand.js"
+./vro page.html
+```
+
+Type `ul>li.item$*3` and press Tab to create a list with three numbered classes. In a `.css` file, `m10` expands to `margin: 10px;`. The cursor lands in the first field or at the end. Ctrl-Z undoes the whole expansion.
+
+`VRO_EMMET` must point to a trusted executable. On Tab, vro passes `html` or `css` and the current line up to the cursor without leading indentation (1024-byte input limit). The adapter returns the expanded text with one `0x01` byte marking the cursor. If the adapter fails, takes longer than 500 ms, or returns 4096 bytes or more, vro falls back to its built-in Tab behavior. Unset `VRO_EMMET` to disable the adapter.
 
 ## Command Bar
 
