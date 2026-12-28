@@ -1764,11 +1764,6 @@ fn editor_complete_reset(mut e EditorConfig) {
 	e.complete_start_cx = 0
 }
 
-fn is_html_filename(fname string) bool {
-	ext := os.file_ext(fname).to_lower()
-	return ext == '.html' || ext == '.htm'
-}
-
 fn emmet_is_void(tag string) bool {
 	t := tag.to_lower()
 	return match t {
@@ -1799,14 +1794,19 @@ fn indent_inner_spaces(n int) string {
 }
 
 fn editor_try_emmet_tab(mut e EditorConfig) bool {
-	if !is_html_filename(e.filename) {
+	if e.selection_active || e.cy >= e.rows.len {
 		return false
 	}
-	if e.cy >= e.rows.len {
-		return false
+	syntax := match os.file_ext(e.filename).to_lower() {
+		'.html', '.htm' { 'html' }
+		'.css' { 'css' }
+		else { return false }
 	}
 	line := e.rows[e.cy].chars.bytestr()
-	if e.cx != line.len {
+	if editor_expand_emmet(mut e, line, syntax) {
+		return true
+	}
+	if syntax != 'html' || e.cx != line.len {
 		return false
 	}
 	mut start := e.cx

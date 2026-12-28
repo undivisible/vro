@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "dependencies": {
+    "emmet": "2.4.11"
+  }
+}
