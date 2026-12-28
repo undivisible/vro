@@ -98,7 +98,7 @@ After you publish a release tag (e.g. `v1.0.0`), refresh the tap: `./scripts/pri
 - `Ctrl-Q`: quit (if unsaved: three presses to force quit; wheel/mouse no longer resets the counter)
 - `Ctrl-F`: search
 - `Ctrl-E`: command bar
-- `Ctrl-N`: cycle buffer word completions (longer words sharing prefix)
+- `Ctrl-N`: cycle identifier completions from the configured language server or words in the buffer
 - `Ctrl-C` / `Ctrl-X` / `Ctrl-V`: copy, cut, and paste with the system clipboard, falling back to vro's internal clipboard
 - `Ctrl-Z` / `Ctrl-Y`: undo and redo
 - `Tab`: expand an Emmet abbreviation when configured, expand a lone HTML tag, or indent with spaces
@@ -119,11 +119,18 @@ Type `ul>li.item$*3` and press Tab to create a list with three numbered classes.
 
 Supported files: HTML, HTM, JSX, TSX, CSS, SCSS, Less, Sass and Stylus. Set `VRO_EMMET` to an empty string to disable expansion or to an absolute path to override the installed adapter. Only use a trusted executable. It receives the syntax and the current line up to the cursor without leading indentation (1024-byte input limit). It returns the expanded text with one `0x01` byte marking the cursor. On failure, timeout (500 ms), or output of 4096 bytes or more, Tab expands a lone HTML tag or indents as usual.
 
+## Local language servers
+
+With Bun and a trusted stdio language server installed on macOS or Linux, open a named file and press `Ctrl-E`. For C or C++, enter `lsp clangd --sync --background-index=false`. For TypeScript, try `lsp typescript-language-server --stdio`. Arguments are separated by whitespace, without shell expansion.
+
+Press `Ctrl-N` to send the current buffer, including unsaved text, to the server. Press again to cycle matches. Each new request starts a fresh server and stops it after the reply. Typing or moving cancels the request. If the server fails, returns no matches or takes over five seconds, vro tries buffer words. Only plain identifiers are supported, without snippets, imports or other edits.
+
 ## Command Bar
 
 Press `Ctrl-E`, then type a command:
 
 - `emmet` installs or checks the optional Emmet adapter
+- `lsp <server> [args]` sets completion for this buffer, `lsp` shows the setting, and `lsp off` restores buffer words
 - `open <path>` or `o <path>` (`open!` / `o!` discards unsaved changes)
 - `right <path>` / `left <path>` / `top <path>` / `bottom <path>` opens a file in a split
 - `buffer <n|path>` or `b <n|path>` switches the active pane to an open buffer

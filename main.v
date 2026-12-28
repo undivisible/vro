@@ -184,7 +184,8 @@ mut:
 	hl_carry_rules      int
 	hl_carry_valid      bool
 	hl_carry_dirty_from int = -1 // >=0: suffix rebuild from this row (same row count as cache)
-	// buffer word completion (Ctrl-N)
+	// Local server or buffer word completion (Ctrl-N)
+	lsp               []string
 	complete_active   bool
 	complete_prefix   string
 	complete_matches  []string
@@ -430,6 +431,7 @@ fn editor_snapshot(e EditorConfig) EditorSnapshot {
 }
 
 fn editor_restore_snapshot(mut e EditorConfig, snap EditorSnapshot) {
+	editor_complete_reset(mut e)
 	editor_load_buffer_content(mut e, snap.text)
 	e.trailing_nl = snap.trailing_nl
 	e.cx = snap.cx
@@ -1732,8 +1734,12 @@ fn editor_run_command(mut e EditorConfig, input string) bool {
 			}
 			editor_set_status_message(mut e, 'Moved to line ${target + 1}')
 		}
+		'lsp' {
+			msg := editor_configure_lsp(mut e, args)
+			editor_set_status_message(mut e, msg)
+		}
 		'help' {
-			msg := 'emmet open/o right/left/top/bottom buffer/b bnext/bprev close git refresh write/save find goto/g syntax quit'
+			msg := 'emmet lsp open/o right/left/top/bottom buffer/b bnext/bprev close git refresh write/save find goto/g syntax quit'
 			editor_set_status_message(mut e, msg)
 		}
 		'syntax' {
@@ -2659,15 +2665,16 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 
 struct VroApp {
 mut:
+	lsp_request   ?LspRequest
 	emmet_install ?&os.Process
-	tui          &tui.Context = unsafe { nil }
-	buffers      []EditorConfig
-	panes        []EditorPane
-	active_pane  int
-	screenrows   int
-	screencols   int
-	needs_redraw bool = true
-	should_quit  bool
+	tui           &tui.Context = unsafe { nil }
+	buffers       []EditorConfig
+	panes         []EditorPane
+	active_pane   int
+	screenrows    int
+	screencols    int
+	needs_redraw  bool = true
+	should_quit   bool
 }
 
 fn editor_new() EditorConfig {
@@ -3125,6 +3132,11 @@ fn app_mouse_scroll(mut app VroApp, row int, col int, dir tui.Direction) {
 
 fn app_process_key(mut app VroApp, key int, text string) bool {
 	idx := app_active_buffer_index(app)
+	if key == ctrl_key(`n`) && !app.buffers[idx].command_mode && !app.buffers[idx].complete_active
+		&& app.buffers[idx].lsp.len > 0 {
+		app_start_lsp(mut app) or { app_set_status_message(mut app, err.msg()) }
+		return true
+	}
 	keep := editor_process_key(mut app.buffers[idx], key, text)
 	if !keep {
 		return false
@@ -3418,6 +3430,11 @@ fn editor_process_local_termui_bytes(mut e EditorConfig, text string) bool {
 
 fn vro_event(ev &tui.Event, x voidptr) {
 	mut app := unsafe { &VroApp(x) }
+	// Never apply a reply after the user edits, moves, or switches panes.
+	if app.lsp_request != none && ev.typ in [.key_down, .mouse_down, .mouse_drag, .mouse_up,
+		.mouse_scroll] {
+		app_poll_lsp(mut app, true)
+	}
 	match ev.typ {
 		.key_down {
 			mut keep_running := true
@@ -3434,6 +3451,13 @@ fn vro_event(ev &tui.Event, x voidptr) {
 				key := tui_key_to_editor_key(ev)
 				text := tui_key_text(ev)
 				keep_running = app_process_key(mut app, key, text)
+				// term.ui can deliver Ctrl-N and subsequent typing in one read.
+				if ev.utf8.len > 1 && ev.utf8[0] == ctrl_key(`n`) {
+					if app.lsp_request != none {
+						app_poll_lsp(mut app, true)
+					}
+					keep_running = app_process_local_termui_bytes(mut app, ev.utf8[1..])
+				}
 			}
 			if !keep_running {
 				app.should_quit = true
@@ -3486,6 +3510,8 @@ fn vro_apply_mouse_mode() {
 }
 
 fn vro_init(_ voidptr) {
+	// A cancelled helper can exit while the document pipe is being written.
+	os.signal_ignore(.pipe)
 	$if macos {
 		// Older term.ui versions register Linux SIGTSTP (20) on macOS, where
 		// it is SIGCHLD. Finishing a helper must not pause the terminal.
@@ -3506,6 +3532,9 @@ fn vro_exit(x voidptr) {
 
 fn vro_frame(x voidptr) {
 	mut app := unsafe { &VroApp(x) }
+	if app.lsp_request != none {
+		app_poll_lsp(mut app, false)
+	}
 	if app.emmet_install != none {
 		app_poll_emmet(mut app)
 	}
@@ -3542,7 +3571,8 @@ fn print_vro_help() {
 	println('  Ctrl-F  find       Ctrl-E  command bar (:w, :q, :open, ...)')
 	println('  Ctrl-Z  undo       Ctrl-Y  redo')
 	println('  Ctrl-C  copy       Ctrl-X  cut')
-	println('  Ctrl-V  paste      Ctrl-N  next word completion')
+	println('  Ctrl-V  paste      Ctrl-N  complete from buffer or configured LSP')
+	println('  Ctrl-E  lsp <server> [args] or lsp off (current buffer)')
 	println('  Ctrl-U  delete to line start')
 	println('  Ctrl-W / Option-Delete  delete previous word')
 	println('  Ctrl-Delete             delete next word')

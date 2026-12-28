@@ -464,6 +464,20 @@ fn test_tui_backspace_ascii8_maps_to_delete() {
 	assert tui_key_to_editor_key(&ev) == int(`\x7f`)
 }
 
+fn test_ctrl_n_preserves_text_in_same_terminal_read() {
+	mut app := vro_app_new()
+	editor_load_buffer_content(mut app.buffers[0], 'alpha al')
+	app.buffers[0].cx = 8
+	vro_event(&tui.Event{
+		typ:       .key_down
+		code:      .n
+		modifiers: .ctrl
+		ascii:     14
+		utf8:      '\x0eZ'
+	}, &app)
+	assert editor_rows_to_string(app.buffers[0]) == 'alpha alphaZ'
+}
+
 fn test_csi_u_escape_maps_to_escape_key() {
 	ev := tui.Event{
 		typ:  .key_down
