@@ -1733,7 +1733,7 @@ fn editor_run_command(mut e EditorConfig, input string) bool {
 			editor_set_status_message(mut e, 'Moved to line ${target + 1}')
 		}
 		'help' {
-			msg := 'open/o right/left/top/bottom buffer/b bnext/bprev close git refresh write/save find goto/g syntax quit'
+			msg := 'emmet open/o right/left/top/bottom buffer/b bnext/bprev close git refresh write/save find goto/g syntax quit'
 			editor_set_status_message(mut e, msg)
 		}
 		'syntax' {
@@ -1799,7 +1799,10 @@ fn editor_try_emmet_tab(mut e EditorConfig) bool {
 	}
 	syntax := match os.file_ext(e.filename).to_lower() {
 		'.html', '.htm' { 'html' }
-		'.css' { 'css' }
+		'.jsx', '.tsx' { 'jsx' }
+		'.css', '.scss', '.less' { 'css' }
+		'.sass' { 'sass' }
+		'.styl', '.stylus' { 'stylus' }
 		else { return false }
 	}
 	line := e.rows[e.cy].chars.bytestr()
@@ -2656,6 +2659,7 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 
 struct VroApp {
 mut:
+	emmet_install ?&os.Process
 	tui          &tui.Context = unsafe { nil }
 	buffers      []EditorConfig
 	panes        []EditorPane
@@ -2797,6 +2801,11 @@ fn app_run_command(mut app VroApp, input string) bool {
 		return true
 	}
 	match cmd {
+		'emmet' {
+			msg := app_install_emmet(mut app, args) or { err.msg() }
+			app_set_status_message(mut app, msg)
+			return true
+		}
 		'left' {
 			return app_split_open(mut app, .left, args)
 		}
@@ -3477,6 +3486,11 @@ fn vro_apply_mouse_mode() {
 }
 
 fn vro_init(_ voidptr) {
+	$if macos {
+		// Older term.ui versions register Linux SIGTSTP (20) on macOS, where
+		// it is SIGCHLD. Finishing a helper must not pause the terminal.
+		os.signal_opt(unsafe { os.Signal(C.SIGCHLD) }, fn (_ os.Signal) {}) or {}
+	}
 	vro_apply_mouse_mode()
 }
 
@@ -3492,6 +3506,9 @@ fn vro_exit(x voidptr) {
 
 fn vro_frame(x voidptr) {
 	mut app := unsafe { &VroApp(x) }
+	if app.emmet_install != none {
+		app_poll_emmet(mut app)
+	}
 	app_sync_terminal_size(mut app, app.tui.window_width, app.tui.window_height)
 	if !app.needs_redraw {
 		if app.should_quit {
@@ -3535,7 +3552,7 @@ fn print_vro_help() {
 	println('Line numbers in the left gutter. Mouse: drag select, double-click word, triple-click sentence.')
 	println('')
 	println('Env:')
-	println('  VRO_EMMET=/path/to/expand.js  enable Emmet for HTML and CSS')
+	println('  VRO_EMMET=/path/to/expand.js  override the adapter installed with Ctrl-E emmet')
 	println('  VRO_NO_MOUSE=1              disable mouse')
 	println('  VRO_NO_SYSTEM_CLIPBOARD=1   disable OS clipboard')
 	println('  NO_COLOR / VRO_NO_HL=1      disable highlighting')

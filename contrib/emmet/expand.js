@@ -2,7 +2,7 @@
 import expand, { extract } from 'emmet'
 
 const [syntax, line] = process.argv.slice(2)
-const type = syntax === 'css' ? 'stylesheet' : 'markup'
+const type = ['html', 'jsx'].includes(syntax) ? 'markup' : 'stylesheet'
 const match = extract(line, line.length, { type })
 if (!match || match.end !== line.length) process.exit(1)
 

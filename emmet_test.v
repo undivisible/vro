@@ -3,9 +3,15 @@ module main
 import os
 
 fn test_emmet_tab_fallback() {
-	old := os.getenv('VRO_EMMET')
-	defer { os.setenv('VRO_EMMET', old, true) }
-	os.unsetenv('VRO_EMMET')
+	old := os.getenv_opt('VRO_EMMET')
+	defer {
+		if path := old {
+			os.setenv('VRO_EMMET', path, true)
+		} else {
+			os.unsetenv('VRO_EMMET')
+		}
+	}
+	os.setenv('VRO_EMMET', '', true)
 	mut e := EditorConfig{ filename: 'page.htm' }
 	editor_load_buffer_content(mut e, '  div')
 	e.cx = 5

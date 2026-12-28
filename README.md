@@ -113,22 +113,17 @@ After you publish a release tag (e.g. `v1.0.0`), refresh the tap: `./scripts/pri
 
 ## Optional Emmet expansion
 
-vro can expand a lone tag like `div` in `.html` and `.htm` files without extra tools. For HTML and CSS abbreviations, install the optional [Emmet](https://github.com/emmetio/emmet) adapter with Bun. From the repository root on macOS or Linux:
-
-```sh
-bun install --cwd contrib/emmet --frozen-lockfile --ignore-scripts
-export VRO_EMMET="$PWD/contrib/emmet/expand.js"
-./vro page.html
-```
+Press `Ctrl-E`, type `emmet`, and press Enter. On macOS and Linux, vro uses [Bun](https://bun.sh) to install the pinned [Emmet](https://github.com/emmetio/emmet) package in `$XDG_DATA_HOME/vro` (default `~/.local/share/vro`). This runs in the background and applies to future sessions. Run `emmet` again to check readiness. Opening a file or pressing Tab never installs packages.
 
 Type `ul>li.item$*3` and press Tab to create a list with three numbered classes. In a `.css` file, `m10` expands to `margin: 10px;`. The cursor lands in the first field or at the end. Ctrl-Z undoes the whole expansion.
 
-`VRO_EMMET` must point to a trusted executable. On Tab, vro passes `html` or `css` and the current line up to the cursor without leading indentation (1024-byte input limit). The adapter returns the expanded text with one `0x01` byte marking the cursor. If the adapter fails, takes longer than 500 ms, or returns 4096 bytes or more, vro falls back to its built-in Tab behavior. Unset `VRO_EMMET` to disable the adapter.
+Supported files: HTML, HTM, JSX, TSX, CSS, SCSS, Less, Sass and Stylus. Set `VRO_EMMET` to an empty string to disable expansion or to an absolute path to override the installed adapter. Only use a trusted executable. It receives the syntax and the current line up to the cursor without leading indentation (1024-byte input limit). It returns the expanded text with one `0x01` byte marking the cursor. On failure, timeout (500 ms), or output of 4096 bytes or more, Tab expands a lone HTML tag or indents as usual.
 
 ## Command Bar
 
 Press `Ctrl-E`, then type a command:
 
+- `emmet` installs or checks the optional Emmet adapter
 - `open <path>` or `o <path>` (`open!` / `o!` discards unsaved changes)
 - `right <path>` / `left <path>` / `top <path>` / `bottom <path>` opens a file in a split
 - `buffer <n|path>` or `b <n|path>` switches the active pane to an open buffer
