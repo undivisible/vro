@@ -2605,7 +2605,9 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 			if c == key_del && !e.selection_active {
 				editor_move_cursor(mut e, key_arrow_right)
 			}
-			editor_del_char(mut e)
+			if c == key_del || !editor_try_pair_backspace(mut e) {
+				editor_del_char(mut e)
+			}
 		}
 		key_delete_word_backward, ctrl_key(`w`) {
 			e.follow_cursor = true
@@ -2628,14 +2630,13 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 			editor_delete_line_before_cursor(mut e)
 		}
 		else {
-			if text.len > 0 {
+			if text.len > 0 || (c >= 32 && c <= 126) {
 				e.follow_cursor = true
 				editor_complete_reset(mut e)
-				editor_insert_text(mut e, text)
-			} else if c >= 32 && c <= 126 {
-				e.follow_cursor = true
-				editor_complete_reset(mut e)
-				editor_insert_char(mut e, u8(c))
+				typed := if text.len > 0 { text } else { u8(c).ascii_str() }
+				if typed.len != 1 || !editor_try_pair(mut e, typed[0]) {
+					editor_insert_text(mut e, typed)
+				}
 			}
 		}
 	}
