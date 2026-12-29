@@ -269,6 +269,11 @@ fn editor_row_rx_to_cx(row Erow, rx int) int {
 }
 
 fn editor_update_row(mut row Erow) {
+	row.hl_cached = false
+	if `\t` !in row.chars {
+		row.render = row.chars.clone()
+		return
+	}
 	mut renderer := []u8{cap: row.chars.len}
 	for ch in row.chars {
 		if ch == `\t` {
@@ -281,7 +286,6 @@ fn editor_update_row(mut row Erow) {
 		}
 	}
 	row.render = renderer
-	row.hl_cached = false
 }
 
 fn editor_hl_carry_invalidate(mut e EditorConfig) {
@@ -708,8 +712,9 @@ fn editor_rows_to_string(e EditorConfig) string {
 }
 
 fn editor_load_buffer_content(mut e EditorConfig, content string) {
-	e.rows = []Erow{}
-	for line in content.split_into_lines() {
+	lines := content.split_into_lines()
+	e.rows = []Erow{cap: lines.len}
+	for line in lines {
 		mut row := Erow{
 			chars:  line.bytes()
 			render: []u8{}
@@ -1025,16 +1030,14 @@ fn editor_ensure_hl_carry(mut e EditorConfig) {
 	}
 
 	e.hl_carry_dirty_from = -1
-	mut carry := []bool{len: rl, init: false}
-	e.hl_carry_enter = [][]bool{}
+	e.hl_carry_enter = [][]bool{cap: e.rows.len}
 	for li in 0 .. e.rows.len {
-		mut snap := []bool{len: rl, init: false}
-		for ri in 0 .. rl {
-			snap[ri] = carry[ri]
+		if li == 0 {
+			e.hl_carry_enter << []bool{len: rl}
+		} else {
+			line := e.rows[li - 1].render.bytestr()
+			e.hl_carry_enter << hl_carry_row(mut e.hl_syn, line, e.hl_carry_enter[li - 1])
 		}
-		e.hl_carry_enter << snap
-		line := e.rows[li].render.bytestr()
-		carry = hl_carry_row(mut e.hl_syn, line, carry)
 		e.rows[li].hl_cached = false
 	}
 	e.hl_carry_lines = e.rows.len
