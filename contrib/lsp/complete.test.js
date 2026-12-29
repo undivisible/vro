@@ -61,11 +61,15 @@ test('handles interleaved frames, UTF-16 positions and bounded plain names', asy
         initialized = true
         process.stdout.write(log + frame({ id: 1, result: { capabilities: { textDocumentSync: 2 } } }))
       }
-      if (input.includes('"id":3')) {
+      if (input.includes('"id":4')) {
         if (!input.includes('"method":"textDocument/didChange"') ||
             !input.includes('"version":2') || !input.includes('"text":"b.x"') ||
             !input.includes('"end":{"line":1,"character":7}')) process.exit(1)
-        process.stdout.write(frame({ id: 3, result: [] }))
+        process.stdout.write(frame({ id: 4, result: [] }))
+      } else if (input.includes('"id":3')) {
+        if (input.includes('textDocument/didChange') || !input.includes('"character":5')) process.exit(1)
+        input = ''
+        process.stdout.write(frame({ id: 3, result: [{ label: 'fresh' }] }))
       } else if (input.includes('"character":6')) {
         input = ''
         const result = [
@@ -77,7 +81,9 @@ test('handles interleaved frames, UTF-16 positions and bounded plain names', asy
         process.stdout.write(log + frame({ id: 2, result }))
       }
     }`
-  const [output, empty] = await complete(process.execPath, 'ts', ['first\n🙂a.fo|;', 'b.x|'], '--eval', server)
+  const [output, moved, empty] = await complete(process.execPath, 'ts',
+    ['first\n🙂a.fo|;', 'first\n🙂a.f|o;', 'b.x|'], '--eval', server)
+  expect(moved).toBe('fresh\n')
   expect(empty).toBe('')
   expect(output.startsWith('foo\nfoEdit\nfo0\n')).toBe(true)
   expect(output.length).toBeGreaterThan(3490)
