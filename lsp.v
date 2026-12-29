@@ -5,8 +5,26 @@ import time
 
 struct LspRequest {
 	status_only bool
-	cancel      chan bool     = chan bool{cap: 1}
-	reply       chan LspReply = chan LspReply{cap: 1}
+	input       string
+	started     time.StopWatch = time.new_stopwatch()
+	reply       chan LspReply  = chan LspReply{cap: 1}
+}
+
+struct LspSession {
+	buffer   int
+	filename string
+	jobs     chan LspRequest = chan LspRequest{cap: 1}
+	done     chan bool       = chan bool{cap: 1}
+}
+
+fn app_stop_lsp(mut app VroApp) {
+	session := app.lsp_session or { return }
+	app.lsp_session = none
+	app.lsp_request = none
+	session.jobs.close()
+	if app.should_quit {
+		_ = <-session.done
+	}
 }
 
 struct LspReply {
@@ -42,6 +60,7 @@ fn app_configure_lsp(mut app VroApp, args string) {
 		return
 	}
 	if args in ['off', 'auto'] {
+		app_stop_lsp(mut app)
 		e.lsp_off = args == 'off'
 		e.lsp = []string{}
 		editor_complete_reset(mut e)
@@ -70,6 +89,7 @@ fn app_configure_lsp(mut app VroApp, args string) {
 		return
 	}
 	cmd[0] = server
+	app_stop_lsp(mut app)
 	e.lsp = cmd
 	e.lsp_off = false
 	editor_complete_reset(mut e)
@@ -80,7 +100,8 @@ fn app_start_lsp(mut app VroApp, status_only bool) bool {
 	$if windows {
 		return false
 	}
-	e := app.buffers[app_active_buffer_index(app)]
+	idx := app_active_buffer_index(app)
+	e := app.buffers[idx]
 	if e.lsp_off || e.filename == '' || (!status_only && (e.command_mode || e.complete_active || e.cy >= e.rows.len || e.selection_active)) {
 		return false
 	}
@@ -88,9 +109,26 @@ fn app_start_lsp(mut app VroApp, status_only bool) bool {
 	if cmd.len == 0 { return false }
 	text := if status_only { '' } else { editor_rows_to_string(e) }
 	if text.contains('\x00') { return false }
-	request := LspRequest{ status_only: status_only }
+	request := LspRequest{
+		status_only: status_only
+		input:       if status_only { '' } else { '${e.cy} ${e.cx}\n${text}\x00' }
+	}
+	if session := app.lsp_session {
+		if idx != session.buffer || session.filename != e.filename {
+			app_stop_lsp(mut app)
+		}
+	}
+	if app.lsp_session == none {
+		session := LspSession{ buffer: idx, filename: e.filename }
+		app.lsp_session = session
+		spawn lsp_worker(session, cmd)
+	}
+	session := app.lsp_session or { return false }
+	// Replace a queued, cancelled request rather than blocking the UI.
+	mut stale := LspRequest{}
+	session.jobs.try_pop(mut stale)
+	session.jobs <- request
 	app.lsp_request = request
-	spawn lsp_worker(request, cmd, e.filename, e.cy, e.cx, text)
 	app_set_status_message(mut app, if status_only {
 		'Checking ${cmd[0]}...'
 	} else {
@@ -111,7 +149,32 @@ fn lsp_executable(name string) ?string {
 }
 
 // The worker owns the process. Only the UI thread reads or changes a buffer.
-fn lsp_worker(request LspRequest, cmd []string, filename string, row int, column int, text string) {
+fn lsp_worker(session LspSession, cmd []string) {
+	mut p := os.new_process('')
+	defer {
+		lsp_close(mut p)
+		session.done <- true
+	}
+	for {
+		request := <-session.jobs or { return }
+		if session.jobs.closed { return }
+		lsp_complete(mut p, session, request, cmd)
+	}
+}
+
+fn lsp_close(mut p os.Process) {
+	if p.pid > 0 && p.is_alive() {
+		p.signal_pgkill()
+		// The child may not have created its process group yet.
+		$if !windows {
+			C.kill(p.pid, C.SIGKILL)
+		}
+		p.wait()
+	}
+	p.close()
+}
+
+fn lsp_complete(mut p os.Process, session LspSession, request LspRequest, cmd []string) {
 	mut reply := LspReply{}
 	defer { request.reply <- reply }
 	server := lsp_executable(cmd[0]) or {
@@ -128,41 +191,42 @@ fn lsp_worker(request LspRequest, cmd []string, filename string, row int, column
 		reply.status = 'LSP auto: ${cmd[0]}. Press Ctrl-N to complete.'
 		return
 	}
-	if request.cancel.len > 0 { return }
-	mut args := ['--eval', $embed_file('contrib/lsp/complete.js').to_string(), server,
-		os.abs_path(filename), row.str(), column.str()]
-	args << cmd[1..]
-	mut p := os.new_process(bun)
-	p.set_args(args)
-	p.set_redirect_stdio()
-	p.use_pgroup = true
-	p.run()
-	defer { p.close() }
-	if p.pid <= 0 { return }
-	writer := spawn os.fd_write(p.stdio_fd[0], text + '\x00')
-	watch := time.new_stopwatch()
-	for p.is_alive() {
-		if request.cancel.len > 0 || watch.elapsed() >= 5 * time.second {
-			p.signal_pgkill()
-			// Immediate cancellation can precede the child's setpgid.
-			p.signal_kill()
-			break
+	if !p.is_alive() {
+		p.close()
+		p = *os.new_process(bun)
+		mut args := ['--eval', $embed_file('contrib/lsp/complete.js').to_string(), server,
+			os.abs_path(session.filename)]
+		args << cmd[1..]
+		p.set_args(args)
+		p.set_redirect_stdio()
+		p.use_pgroup = true
+		p.run()
+		if p.pid <= 0 { return }
+	}
+	writer := spawn os.fd_write(p.stdio_fd[0], request.input)
+	mut output := ''
+	for !session.jobs.closed && request.started.elapsed() < 5 * time.second && p.is_alive() {
+		if p.is_pending(.stdout) {
+			chunk := p.stdout_read()
+			if chunk == '' { break }
+			output += chunk
+			if output == '\n' || output.ends_with('\n\n') {
+				writer.wait()
+				reply.names = output.trim_right('\n')
+				return
+			}
 		}
-		time.sleep(5 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
-	p.wait()
+	lsp_close(mut p)
 	writer.wait()
-	if p.code == 0 {
-		reply.names = p.pipe_read(.stdout) or { '' }
-	} else {
-		reply.status = 'LSP failed or timed out. Using buffer words.'
-	}
+	reply.status = 'LSP failed or timed out. Using buffer words.'
 }
 
 fn app_poll_lsp(mut app VroApp, cancel bool) {
 	request := app.lsp_request or { return }
 	if cancel {
-		request.cancel <- true
+		// Drain the old response on its own channel, never into the next edit.
 		app.lsp_request = none
 		app_set_status_message(mut app, '')
 		return

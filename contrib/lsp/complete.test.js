@@ -4,27 +4,44 @@ import { readFileSync } from 'node:fs'
 const bridge = readFileSync(`${import.meta.dir}/complete.js`, 'utf8')
 const clangd = Bun.which('clangd')
 
-async function complete(server, ext, source, ...args) {
-  const [before, after] = source.split('|')
-  const lines = before.split('\n')
+function start(server, ext, ...args) {
   const file = `/tmp/vro unsaved ${process.pid}.${ext}`
-  const proc = Bun.spawn([process.execPath, '--eval', bridge, server, file,
-    String(lines.length - 1), String(Buffer.byteLength(lines.at(-1))), ...args],
+  return Bun.spawn([process.execPath, '--eval', bridge, server, file, ...args],
     // A cold clangd launch can take longer than the editor's interactive limit.
     { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', timeout: 90000 })
-  proc.stdin.write(before + after + '\0')
-  await proc.stdin.flush() // Deliberately don't signal EOF.
+}
+
+async function complete(server, ext, sources, ...args) {
+  const proc = start(server, ext, ...args)
+  const reader = proc.stdout.getReader()
+  const results = []
+  for (const source of sources) {
+    const [before, after] = source.split('|')
+    const lines = before.split('\n')
+    proc.stdin.write(`${lines.length - 1} ${Buffer.byteLength(lines.at(-1))}\n${before}${after}\0`)
+    await proc.stdin.flush()
+    let output = ''
+    do {
+      const { done, value } = await reader.read()
+      if (done) throw new Error('Bridge exited before reply')
+      output += Buffer.from(value).toString()
+    } while (output !== '\n' && !output.endsWith('\n\n'))
+    results.push(output.slice(0, -1))
+  }
+  proc.stdin.end()
   expect(await proc.exited).toBe(0)
   expect(await proc.stderr.text()).toBe('')
-  return proc.stdout.text()
+  return results
 }
 
 for (const ext of ['c', 'cpp']) {
-  test.skipIf(!clangd)(`clangd completes an unsaved .${ext} member`, async () => {
+  test.skipIf(!clangd)(`clangd follows unsaved .${ext} member edits`, async () => {
     // --sync waits for the AST. A fallback word search would also find window.
     const source = `struct Point { int width; int height; }; int window;
 int f(struct Point p) { /* 🙂 */ return p.wi|; }`
-    expect(await complete(clangd, ext, source, '--sync', '--background-index=false')).toBe('width\n')
+    const edits = [source, source.replace('width', 'wingspan')]
+    expect(await complete(clangd, ext, edits, '--sync', '--background-index=false'))
+      .toEqual(['width\n', 'wingspan\n'])
   }, 95000)
 }
 
@@ -42,9 +59,15 @@ test('handles interleaved frames, UTF-16 positions and bounded plain names', asy
       input += Buffer.from(chunk).toString()
       if (!initialized && input.includes('"initialize"')) {
         initialized = true
-        process.stdout.write(log + frame({ id: 1, result: { capabilities: {} } }))
+        process.stdout.write(log + frame({ id: 1, result: { capabilities: { textDocumentSync: 2 } } }))
       }
-      if (input.includes('"character":6')) {
+      if (input.includes('"id":3')) {
+        if (!input.includes('"method":"textDocument/didChange"') ||
+            !input.includes('"version":2') || !input.includes('"text":"b.x"') ||
+            !input.includes('"end":{"line":1,"character":7}')) process.exit(1)
+        process.stdout.write(frame({ id: 3, result: [] }))
+      } else if (input.includes('"character":6')) {
+        input = ''
         const result = [
           { label: 'foo' }, { label: 'foo' }, { label: 'bar' }, { label: 'fo()' },
           { label: 'foSnippet', insertTextFormat: 2 }, { label: 'foMore', kind: 15 },
@@ -54,9 +77,15 @@ test('handles interleaved frames, UTF-16 positions and bounded plain names', asy
         process.stdout.write(log + frame({ id: 2, result }))
       }
     }`
-  const output = await complete(process.execPath, 'ts', '🙂a.fo|;', '--eval', server)
+  const [output, empty] = await complete(process.execPath, 'ts', ['first\n🙂a.fo|;', 'b.x|'], '--eval', server)
+  expect(empty).toBe('')
   expect(output.startsWith('foo\nfoEdit\nfo0\n')).toBe(true)
   expect(output.length).toBeGreaterThan(3490)
   expect(output.length).toBeLessThanOrEqual(3500)
   expect(output.endsWith('\n')).toBe(true)
 }, 95000)
+
+test('exits when the server dies with editor stdin still open', async () => {
+  const proc = start(process.execPath, 'ts', '--eval', 'process.exit(1)')
+  expect(await proc.exited).toBe(1)
+})

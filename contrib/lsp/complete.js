@@ -1,9 +1,8 @@
-import { readSync } from 'node:fs'
 import { dirname, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 // bun --eval has no script name in argv.
-const [server, file, row, column, ...args] = process.argv.slice(1)
+const [server, file, ...args] = process.argv.slice(1)
 const languages = {
   h: 'c', cc: 'cpp', cxx: 'cpp', hh: 'cpp', hpp: 'cpp', hxx: 'cpp', vsh: 'v',
   m: 'objective-c', mm: 'objective-cpp', cs: 'csharp', rs: 'rust',
@@ -11,20 +10,6 @@ const languages = {
   ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'typescriptreact',
   py: 'python', pyi: 'python', rb: 'ruby', kt: 'kotlin', sh: 'shellscript',
   md: 'markdown', yml: 'yaml', htm: 'html',
-}
-
-// The editor keeps the pipe open until the helper exits.
-function documentText() {
-  const chunks = []
-  while (true) {
-    const buffer = Buffer.allocUnsafe(65536)
-    const n = readSync(0, buffer, 0, buffer.length, null)
-    if (!n) throw new Error('Missing document delimiter')
-    const chunk = buffer.subarray(0, n)
-    const end = chunk.indexOf(0)
-    if (end !== -1) return Buffer.concat([...chunks, chunk.subarray(0, end)]).toString()
-    chunks.push(chunk)
-  }
 }
 
 async function* messages(stream) {
@@ -60,42 +45,92 @@ function names(result, prefix) {
   return output
 }
 
-async function complete() {
-  const text = documentText()
-  const line = Number(row)
-  // JavaScript string lengths count UTF-16 code units, the LSP default.
-  const before = Buffer.from(text.split('\n')[line]).subarray(0, Number(column)).toString()
-  const prefix = /[A-Za-z_0-9]*$/.exec(before)[0]
+async function run() {
   const uri = pathToFileURL(file).href
   const ext = extname(file).slice(1).toLowerCase()
   const languageId = languages[ext] ?? ext
   const child = Bun.spawn([server, ...args], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
+  // One request at a time. Keep reading both pipes even while waiting for a reply.
+  let input = Promise.withResolvers()
+  let reply
+  let id = 0
+
+  async function readEditor() {
+    const chunks = []
+    for await (const chunk of Bun.stdin.stream()) {
+      chunks.push(chunk)
+      if (chunk.at(-1) !== 0) continue
+      input.resolve(Buffer.concat(chunks).toString().slice(0, -1))
+      chunks.length = 0
+    }
+  }
+
   async function send(message) {
     const body = JSON.stringify({ jsonrpc: '2.0', ...message })
     child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`)
     await child.stdin.flush()
   }
-  try {
-    await send({ id: 1, method: 'initialize', params: {
-      processId: process.pid, rootUri: pathToFileURL(dirname(file)).href, capabilities: {},
-    } })
+
+  async function request(method, params) {
+    reply = Promise.withResolvers()
+    await send({ id: ++id, method, params })
+    return reply.promise
+  }
+
+  async function readServer() {
     for await (const msg of messages(child.stdout)) {
       if (msg.method) {
         if (msg.id != null) await send({ id: msg.id, error: { code: -32601, message: 'Method not found' } })
-      } else if (msg.id === 1) {
-        if (msg.error) return ''
-        await send({ method: 'initialized', params: {} })
-        await send({ method: 'textDocument/didOpen', params: {
-          textDocument: { uri, languageId, version: 1, text },
-        } })
-        await send({ id: 2, method: 'textDocument/completion', params: {
-          textDocument: { uri }, position: { line, character: before.length },
-        } })
-      } else if (msg.id === 2) {
-        return names(msg.result, prefix)
+      } else if (msg.id === id) {
+        reply.resolve(msg.result)
       }
     }
-    return ''
+    throw new Error('LSP server closed stdout')
+  }
+
+  async function complete() {
+    const { capabilities } = await request('initialize', {
+      processId: process.pid, rootUri: pathToFileURL(dirname(file)).href, capabilities: {},
+    })
+    await send({ method: 'initialized', params: {} })
+    const sync = capabilities.textDocumentSync
+    const incremental = (sync?.change ?? sync) === 2
+    let version = 0
+    let end
+    while (true) {
+      const frame = await input.promise
+      input = Promise.withResolvers()
+      const newline = frame.indexOf('\n')
+      const [line, column] = frame.slice(0, newline).split(' ').map(Number)
+      const text = frame.slice(newline + 1)
+      const lines = text.split(/\r\n|\r|\n/)
+      // Editor columns are bytes; LSP positions count UTF-16 code units.
+      const before = Buffer.from(lines[line]).subarray(0, column).toString()
+      const prefix = /[A-Za-z_0-9]*$/.exec(before)[0]
+      if (++version === 1) {
+        await send({ method: 'textDocument/didOpen', params: {
+          textDocument: { uri, languageId, version, text },
+        } })
+      } else {
+        const change = { text }
+        // Replace the entire previous document in one ranged edit.
+        if (incremental) change.range = { start: { line: 0, character: 0 }, end }
+        await send({ method: 'textDocument/didChange', params: {
+          textDocument: { uri, version }, contentChanges: [change],
+        } })
+      }
+      end = { line: lines.length - 1, character: lines.at(-1).length }
+      const result = await request('textDocument/completion', {
+        textDocument: { uri }, position: { line, character: before.length },
+      })
+      process.stdout.write(names(result, prefix) + '\n')
+    }
+  }
+
+  try {
+    await Promise.race([readEditor(), readServer(), complete(), child.exited.then(() => {
+      throw new Error('LSP server exited')
+    })])
   } finally {
     child.kill('SIGKILL')
     await child.exited
@@ -103,7 +138,7 @@ async function complete() {
 }
 
 try {
-  process.stdout.write(await complete())
+  await run()
 } catch {
-  process.exitCode = 1
+  process.exit(1)
 }

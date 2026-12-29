@@ -125,7 +125,9 @@ On macOS and Linux, `Ctrl-N` automatically looks for Bun and a matching local la
 
 vro looks for `clangd` (C, C++ and Objective-C), `typescript-language-server` (JS/TS including JSX and TSX), `pyright-langserver` (Python), `v-analyzer` (V/VSH), `gopls` (Go), `rust-analyzer` (Rust), `zls` (Zig), `lua-language-server` (Lua), `vscode-html-language-server` (HTML) and `vscode-css-language-server` (CSS, SCSS and Less).
 
-Use trusted servers: `Ctrl-N` sends the current buffer, including unsaved text, to the server. Browsing the list leaves the text unchanged until you accept a match. Each new request starts a fresh server in the background and stops it after the reply. Typing or moving cancels the request. If Bun or the server is missing, the server fails, returns no matches or takes over five seconds, vro tries buffer words. Only plain identifiers are supported, without snippets, imports or other edits.
+Use trusted servers: `Ctrl-N` sends the current buffer, including unsaved text, to the server. The first request starts a server in the background. Later requests reuse it and send the latest text. Switching files, changing the LSP setting, running `lsp off` or quitting stops the server.
+
+Browsing the list leaves the text unchanged until you accept a match. Typing or moving discards pending results. If Bun or the server is missing, the server fails, returns no matches or takes over five seconds, vro tries buffer words. Only plain identifiers are supported, without snippets, imports or other edits.
 
 ## Command Bar
 

@@ -2729,6 +2729,7 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 
 struct VroApp {
 mut:
+	lsp_session   ?LspSession
 	lsp_request   ?LspRequest
 	emmet_install ?&os.Process
 	tui           &tui.Context = unsafe { nil }
@@ -3592,12 +3593,21 @@ fn vro_cleanup(_ voidptr) {
 }
 
 fn vro_exit(x voidptr) {
+	mut app := unsafe { &VroApp(x) }
+	app.should_quit = true
+	app_stop_lsp(mut app)
 	vro_cleanup(x)
 	exit(0)
 }
 
 fn vro_frame(x voidptr) {
 	mut app := unsafe { &VroApp(x) }
+	if session := app.lsp_session {
+		idx := app_active_buffer_index(app)
+		if idx != session.buffer || app.buffers[idx].filename != session.filename {
+			app_stop_lsp(mut app)
+		}
+	}
 	if app.lsp_request != none {
 		app_poll_lsp(mut app, false)
 	}
