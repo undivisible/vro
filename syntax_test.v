@@ -54,6 +54,20 @@ fn test_hl_carry_multiline_block_comment() {
 	assert c[0] == true
 	c = hl_carry_row(mut syn, '*/ close', c)
 	assert c[0] == false
+
+	mut e := EditorConfig{
+		hl_syn: syn
+	}
+	editor_load_buffer_content(mut e, 'first\nsecond\n/open\ninside\n*/\noutside')
+	editor_ensure_hl_carry(mut e)
+	e.cy = 2
+	e.cx = 1
+	editor_insert_char(mut e, `*`)
+	e.cy = 0
+	editor_insert_char(mut e, `x`)
+	editor_ensure_hl_carry(mut e)
+	assert e.hl_carry_enter[3][0]
+	assert !e.hl_carry_enter[5][0]
 }
 
 fn setup_test_v_syntax_dir() !(string, string) {

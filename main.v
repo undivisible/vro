@@ -184,7 +184,8 @@ mut:
 	hl_carry_lines      int
 	hl_carry_rules      int
 	hl_carry_valid      bool
-	hl_carry_dirty_from int = -1 // >=0: suffix rebuild from this row (same row count as cache)
+	hl_carry_dirty_from int = -1
+	hl_carry_dirty_last int
 	// Local server or buffer word completion (Ctrl-N)
 	lsp_off           bool
 	lsp               []string
@@ -293,8 +294,12 @@ fn editor_hl_carry_mark_dirty_tail(mut e EditorConfig, row int) {
 	if r >= e.rows.len {
 		r = e.rows.len - 1
 	}
-	if e.hl_carry_dirty_from < 0 || r < e.hl_carry_dirty_from {
+	if e.hl_carry_dirty_from < 0 {
 		e.hl_carry_dirty_from = r
+		e.hl_carry_dirty_last = r
+	} else {
+		e.hl_carry_dirty_from = min(e.hl_carry_dirty_from, r)
+		e.hl_carry_dirty_last = max(e.hl_carry_dirty_last, r)
 	}
 }
 
@@ -973,20 +978,19 @@ fn editor_ensure_hl_carry(mut e EditorConfig) {
 	if e.hl_carry_valid && e.hl_carry_dirty_from >= 0 && e.hl_carry_lines == e.rows.len
 		&& e.hl_carry_rules == rl && e.hl_carry_enter.len == e.rows.len
 		&& e.hl_carry_dirty_from < e.rows.len {
-		tf := e.hl_carry_dirty_from
-		mut carry := []bool{len: rl, init: false}
-		for ri in 0 .. rl {
-			carry[ri] = e.hl_carry_enter[tf][ri]
-		}
-		for li in tf .. e.rows.len {
-			mut snap := []bool{len: rl, init: false}
-			for ri in 0 .. rl {
-				snap[ri] = carry[ri]
-			}
-			e.hl_carry_enter[li] = snap
-			line := e.rows[li].render.bytestr()
-			carry = hl_carry_row(mut e.hl_syn, line, carry)
+		for li in e.hl_carry_dirty_from .. e.rows.len {
 			e.rows[li].hl_cached = false
+			if li + 1 == e.rows.len {
+				break
+			}
+			line := e.rows[li].render.bytestr()
+			next := hl_carry_row(mut e.hl_syn, line, e.hl_carry_enter[li])
+			// Several edits can arrive before a frame. Only reuse the untouched
+			// suffix once its incoming multiline state matches the previous frame.
+			if li >= e.hl_carry_dirty_last && next == e.hl_carry_enter[li + 1] {
+				break
+			}
+			e.hl_carry_enter[li + 1] = next
 		}
 		e.hl_carry_dirty_from = -1
 		return
