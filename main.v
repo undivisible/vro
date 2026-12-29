@@ -11,6 +11,20 @@ $if !headless ? {
 	import clipboard
 }
 
+$if macos || linux {
+	#include <poll.h>
+	struct C.pollfd {
+		fd      int
+		events  i16
+		revents i16
+	}
+	$if macos {
+		fn C.poll(fds &C.pollfd, nfds u32, timeout int) int
+	} $else {
+		fn C.poll(fds &C.pollfd, nfds uint, timeout int) int
+	}
+}
+
 const vro_version = '1.2.3'
 
 const tab_stop = 4
@@ -3591,17 +3605,22 @@ fn vro_frame(x voidptr) {
 		app_poll_emmet(mut app)
 	}
 	app_sync_terminal_size(mut app, app.tui.window_width, app.tui.window_height)
-	if !app.needs_redraw {
-		if app.should_quit {
-			vro_exit(x)
-		}
-		return
+	if app.needs_redraw {
+		app.tui.write(app_build_screen(mut app))
+		app.tui.flush()
+		app.needs_redraw = false
 	}
-	app.tui.write(app_build_screen(mut app))
-	app.tui.flush()
-	app.needs_redraw = false
 	if app.should_quit {
 		vro_exit(x)
+	}
+	$if macos || linux {
+		// Wake on input instead of sleeping through keystrokes. Only background
+		// replies need a frame deadline; resize signals interrupt poll.
+		mut input := C.pollfd{ fd: 0, events: i16(C.POLLIN) }
+		timeout := if app.lsp_request != none || app.emmet_install != none { 8 } else { 100 }
+		if C.poll(&input, 1, timeout) > 0 && input.revents & (C.POLLHUP | C.POLLERR | C.POLLNVAL) != 0 {
+			vro_exit(x)
+		}
 	}
 }
 
@@ -3669,6 +3688,8 @@ fn main() {
 	mut app := &VroApp{}
 	vro_app_open_args(mut app, args[1..])
 
+	// On Unix poll provides the wait, so disable term.ui's extra frame sleep.
+	frame_rate := $if macos || linux { 1_000_000 } $else { 120 }
 	app.tui = tui.init(
 		user_data:            app
 		init_fn:              vro_init
@@ -3679,7 +3700,10 @@ fn main() {
 		hide_cursor:          false
 		capture_events:       true
 		buffer_size:          tui_buffer_size
-		frame_rate:           120
+		frame_rate:           frame_rate
+		// vro emits ANSI directly. Avoid term.ui's cursor-response probe, but
+		// leave its non-terminal error intact for redirected input/output.
+		skip_init_checks:     os.is_atty(0) != 0 && os.is_atty(1) != 0
 		use_alternate_buffer: true
 	)
 	app.tui.run() or {
