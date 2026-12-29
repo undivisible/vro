@@ -499,6 +499,27 @@ fn test_auto_lsp_falls_back_and_respects_buffer_override() {
 	assert editor_rows_to_string(app.buffers[0]) == 'alpha alpha'
 }
 
+fn test_completion_picker_previews_without_editing_and_accepts_once() {
+	mut e := EditorConfig{ screenrows: 4, screencols: 80 }
+	original := 'window width winner\nwi;'
+	editor_load_buffer_content(mut e, original)
+	e.cy = 1
+	e.cx = 2
+	assert editor_process_key(mut e, ctrl_key(`n`), '')
+	assert strip_ansi(editor_build_screen(mut e)).contains('> width')
+	assert editor_process_key(mut e, key_arrow_up, '')
+	assert strip_ansi(editor_build_screen(mut e)).contains('> winner')
+	assert editor_process_key(mut e, int(`\x1b`), '')
+	assert editor_rows_to_string(e) == original
+	assert e.dirty == 0
+	assert editor_process_key(mut e, ctrl_key(`n`), '')
+	assert editor_process_key(mut e, key_arrow_down, '')
+	assert editor_process_key(mut e, int(`\t`), '')
+	assert editor_rows_to_string(e) == 'window width winner\nwindow;'
+	assert editor_process_key(mut e, ctrl_key(`z`), '')
+	assert editor_rows_to_string(e) == original
+}
+
 fn test_ctrl_n_preserves_text_in_same_terminal_read() {
 	mut app := vro_app_new()
 	editor_load_buffer_content(mut app.buffers[0], 'alpha al')

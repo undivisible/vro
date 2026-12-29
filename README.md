@@ -98,7 +98,7 @@ After you publish a release tag (e.g. `v1.0.0`), refresh the tap: `./scripts/pri
 - `Ctrl-Q`: quit (if unsaved: three presses to force quit; wheel/mouse no longer resets the counter)
 - `Ctrl-F`: search
 - `Ctrl-E`: command bar
-- `Ctrl-N`: cycle identifier completions from the configured language server or words in the buffer
+- `Ctrl-N`: insert a unique match or show a completion list. Use Up/Down or `Ctrl-N` to select, Tab or Enter to insert, and Esc to cancel.
 - `Ctrl-C` / `Ctrl-X` / `Ctrl-V`: copy, cut, and paste with the system clipboard, falling back to vro's internal clipboard
 - `Ctrl-Z` / `Ctrl-Y`: undo and redo
 - `Tab`: expand an Emmet abbreviation when configured, expand a lone HTML tag, or indent with spaces
@@ -125,7 +125,7 @@ On macOS and Linux, `Ctrl-N` automatically looks for Bun and a matching local la
 
 vro looks for `clangd` (C, C++ and Objective-C), `typescript-language-server` (JS/TS including JSX and TSX), `pyright-langserver` (Python), `v-analyzer` (V/VSH), `gopls` (Go), `rust-analyzer` (Rust), `zls` (Zig), `lua-language-server` (Lua), `vscode-html-language-server` (HTML) and `vscode-css-language-server` (CSS, SCSS and Less).
 
-Use trusted servers: `Ctrl-N` sends the current buffer, including unsaved text, to the server. Press again to cycle matches. Each new request starts a fresh server in the background and stops it after the reply. Typing or moving cancels the request. If Bun or the server is missing, the server fails, returns no matches or takes over five seconds, vro tries buffer words. Only plain identifiers are supported, without snippets, imports or other edits.
+Use trusted servers: `Ctrl-N` sends the current buffer, including unsaved text, to the server. Browsing the list leaves the text unchanged until you accept a match. Each new request starts a fresh server in the background and stops it after the reply. Typing or moving cancels the request. If Bun or the server is missing, the server fails, returns no matches or takes over five seconds, vro tries buffer words. Only plain identifiers are supported, without snippets, imports or other edits.
 
 ## Command Bar
 

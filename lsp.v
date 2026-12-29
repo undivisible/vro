@@ -181,9 +181,7 @@ fn app_poll_lsp(mut app VroApp, cancel bool) {
 		prefix := e.rows[e.cy].chars[start..end].bytestr()
 		e.complete_matches = reply.names.split_into_lines().filter(it.len > prefix.len && it.starts_with(prefix) && it.bytes().all(is_word_byte(it)))
 		if e.complete_matches.len > 0 {
-			e.complete_active = true
 			e.complete_start_cx = start
-			e.complete_idx = -1
 		}
 	}
 	editor_process_key(mut e, ctrl_key(`n`), '')

@@ -5,6 +5,7 @@ import os
 import term.ui as tui
 import strings
 import time
+import math { min, max }
 
 $if !headless ? {
 	import clipboard
@@ -188,7 +189,6 @@ mut:
 	lsp_off           bool
 	lsp               []string
 	complete_active   bool
-	complete_prefix   string
 	complete_matches  []string
 	complete_idx      int
 	complete_start_cx int
@@ -1161,6 +1161,8 @@ fn editor_status_footer_parts(mut e EditorConfig) (string, string) {
 	mut raw_left := ''
 	if e.command_mode {
 		raw_left = e.command_buffer
+	} else if e.complete_active {
+		raw_left = '${e.complete_idx + 1}/${e.complete_matches.len}  Up/Down select  Tab accept  Esc cancel'
 	} else if time.now().unix() - e.statusmsg_time < 3 {
 		raw_left = e.statusmsg
 	}
@@ -1183,6 +1185,15 @@ fn editor_status_footer_parts(mut e EditorConfig) (string, string) {
 		ui_sanitize_display('${filename}${modified} ${wc}w L${line_no}/${total_lines} C${col_no}')
 	} else {
 		ui_sanitize_display('${filename}${modified} L${line_no}/${total_lines} C${col_no} ${wc}w')
+	}
+	if e.complete_active && !e.command_mode && left_full.len + right.len >= e.screencols {
+		position := '${e.complete_idx + 1}/${e.complete_matches.len}'
+		for hint in [left_full, '${position}  Tab accept  Esc cancel', position] {
+			if hint.len <= e.screencols {
+				return hint, ''
+			}
+		}
+		return '', ''
 	}
 	return left_full, right
 }
@@ -1244,6 +1255,33 @@ fn editor_draw_status_bar(mut e EditorConfig, mut ab strings.Builder) {
 	editor_append_status_line(mut e, mut ab)
 }
 
+fn editor_draw_completions(e EditorConfig, mut ab strings.Builder, top int, left int) {
+	if !e.complete_active || e.command_mode || e.screenrows < 2 || e.screencols < 4 {
+		return
+	}
+	y := e.cy - e.rowoff
+	if y < 0 || y >= e.screenrows { return }
+	below := e.screenrows - y - 1
+	count := min(6, min(e.complete_matches.len, max(y, below)))
+	row := if below >= count { top + y + 1 } else { top + y - count }
+	first := min(max(0, e.complete_idx - count / 2), e.complete_matches.len - count)
+	mut width := 0
+	for name in e.complete_matches[first..first + count] {
+		width = max(width, name.len)
+	}
+	width = min(width, e.screencols - 3)
+	x := editor_line_gutter_width(e) + e.rx - e.coloff - (e.cx - e.complete_start_cx)
+	col := left + min(max(0, x - 2), e.screencols - width - 3)
+	for i in first .. first + count {
+		name := e.complete_matches[i]
+		ab.write_string(term_move(row + i - first, col))
+		ab.write_string(if i == e.complete_idx { '\x1b[7m> ' } else { '\x1b[40;37m  ' })
+		ab.write_string(name[..min(name.len, width)])
+		ab.write_string(' '.repeat(max(0, width - name.len) + 1))
+		ab.write_string('\x1b[0m')
+	}
+}
+
 fn editor_build_screen(mut e EditorConfig) string {
 	editor_scroll(mut e)
 
@@ -1252,6 +1290,7 @@ fn editor_build_screen(mut e EditorConfig) string {
 	ab.write_string('\x1b[H')
 	editor_draw_rows(mut e, mut ab)
 	editor_draw_status_bar(mut e, mut ab)
+	editor_draw_completions(e, mut ab, 1, 1)
 	mut cursor_y := (e.cy - e.rowoff) + 1
 	mut cursor_x := editor_line_gutter_width(e) + (e.rx - e.coloff) + 1
 	mut cursor_visible := cursor_y >= 1 && cursor_y <= e.screenrows && cursor_x >= 1
@@ -1335,6 +1374,7 @@ fn editor_draw_at(mut e EditorConfig, mut ab strings.Builder, rect PaneRect) Scr
 	}
 	ab.write_string(term_move(rect.row + e.screenrows, rect.col))
 	editor_draw_status_bar(mut e, mut ab)
+	editor_draw_completions(e, mut ab, rect.row, rect.col)
 	mut cursor_y := rect.row + (e.cy - e.rowoff)
 	mut cursor_x := rect.col + editor_line_gutter_width(e) + (e.rx - e.coloff)
 	mut cursor_visible := cursor_y >= rect.row && cursor_y < rect.row + e.screenrows
@@ -1763,7 +1803,6 @@ fn editor_run_command(mut e EditorConfig, input string) bool {
 
 fn editor_complete_reset(mut e EditorConfig) {
 	e.complete_active = false
-	e.complete_prefix = ''
 	e.complete_matches = []string{}
 	e.complete_idx = 0
 	e.complete_start_cx = 0
@@ -2088,7 +2127,7 @@ fn editor_delete_line_before_cursor(mut e EditorConfig) {
 	editor_hl_carry_mark_dirty_tail(mut e, e.cy)
 }
 
-fn editor_collect_buffer_words(e EditorConfig) []string {
+fn editor_collect_buffer_words(e EditorConfig, prefix string) []string {
 	mut seen := map[string]bool{}
 	mut out := []string{}
 	for row in e.rows {
@@ -2104,7 +2143,7 @@ fn editor_collect_buffer_words(e EditorConfig) []string {
 				j++
 			}
 			w := line[i..j]
-			if w.len > 0 && !seen[w] {
+			if w.len > prefix.len && w.starts_with(prefix) && !seen[w] {
 				seen[w] = true
 				out << w
 			}
@@ -2115,40 +2154,36 @@ fn editor_collect_buffer_words(e EditorConfig) []string {
 	return out
 }
 
-fn editor_cycle_word_completion(mut e EditorConfig) {
+fn editor_prepare_completion(mut e EditorConfig) {
 	if e.cy >= e.rows.len {
 		return
 	}
-	mut line := e.rows[e.cy].chars.bytestr()
-	if !e.complete_active {
+	line := e.rows[e.cy].chars.bytestr()
+	if e.complete_matches.len == 0 {
 		start, end := word_bounds_before_cx(line, e.cx)
 		if start == end {
 			editor_set_status_message(mut e, 'No word at cursor')
 			return
 		}
 		prefix := line[start..end]
-		e.complete_prefix = prefix
 		e.complete_start_cx = start
-		e.complete_matches = []string{}
-		allw := editor_collect_buffer_words(e)
-		for w in allw {
-			if w.len > prefix.len && w.starts_with(prefix) {
-				e.complete_matches << w
-			}
-		}
+		e.complete_matches = editor_collect_buffer_words(e, prefix)
 		if e.complete_matches.len == 0 {
 			editor_set_status_message(mut e, 'No completions')
 			e.complete_active = false
 			return
 		}
-		e.complete_active = true
-		e.complete_idx = -1
 	}
-	e.complete_idx = (e.complete_idx + 1) % e.complete_matches.len
+	e.complete_idx = 0
+	e.complete_active = true
+	editor_set_status_message(mut e, '')
+}
+
+fn editor_accept_completion(mut e EditorConfig) {
 	repl := e.complete_matches[e.complete_idx]
 	start := e.complete_start_cx
 	old_end := e.cx
-	line = e.rows[e.cy].chars.bytestr()
+	line := e.rows[e.cy].chars.bytestr()
 	if old_end < start || old_end > line.len {
 		editor_complete_reset(mut e)
 		return
@@ -2164,7 +2199,8 @@ fn editor_cycle_word_completion(mut e EditorConfig) {
 	e.dirty++
 	e.words_dirty = true
 	editor_hl_carry_mark_dirty_tail(mut e, e.cy)
-	editor_set_status_message(mut e, 'complete ${e.complete_idx + 1}/${e.complete_matches.len}')
+	editor_complete_reset(mut e)
+	editor_set_status_message(mut e, 'Completed ${repl}')
 }
 
 fn editor_mouse_pos(mut e EditorConfig, term_row int, term_col int) CursorPos {
@@ -2485,6 +2521,17 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 		}
 		return editor_prompt_key(mut e, c)
 	}
+	if e.complete_active {
+		if c in [ctrl_key(`n`), key_arrow_down, key_arrow_up] {
+			n := e.complete_matches.len
+			e.complete_idx = (e.complete_idx + if c == key_arrow_up { n - 1 } else { 1 }) % n
+			return true
+		}
+		if c !in [int(`\t`), int(`\r`), int(`\n`)] {
+			editor_complete_reset(mut e)
+			if c == int(`\x1b`) { return true }
+		}
+	}
 	if c == ctrl_key(`q`) {
 		return editor_handle_ctrl_q(mut e)
 	}
@@ -2570,6 +2617,11 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 		else {}
 	}
 
+	if c == ctrl_key(`n`) {
+		e.follow_cursor = true
+		editor_prepare_completion(mut e)
+		if e.complete_matches.len != 1 { return true }
+	}
 	snap_before := editor_snapshot(e)
 	dirty_before := e.dirty
 	match c {
@@ -2587,18 +2639,13 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 				editor_insert_text(mut e, paste_text)
 			}
 		}
-		int(`\r`), int(`\n`) {
+		int(`\r`), int(`\n`), int(`\t`), ctrl_key(`n`) {
 			e.follow_cursor = true
-			editor_complete_reset(mut e)
-			editor_insert_newline(mut e)
-		}
-		ctrl_key(`n`) {
-			e.follow_cursor = true
-			editor_cycle_word_completion(mut e)
-		}
-		int(`\t`) {
-			e.follow_cursor = true
-			if !editor_try_emmet_tab(mut e) {
+			if e.complete_active {
+				editor_accept_completion(mut e)
+			} else if c != int(`\t`) {
+				editor_insert_newline(mut e)
+			} else if !editor_try_emmet_tab(mut e) {
 				editor_insert_tab_or_spaces(mut e)
 			}
 		}
