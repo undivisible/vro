@@ -95,7 +95,9 @@ async function run() {
     await send({ method: 'initialized', params: {} })
     const sync = capabilities.textDocumentSync
     const incremental = (sync?.change ?? sync) === 2
-    let version = 0
+    let version = 1
+    let previous
+    let lines
     let end
     while (true) {
       const frame = await input.promise
@@ -103,15 +105,16 @@ async function run() {
       const newline = frame.indexOf('\n')
       const [line, column] = frame.slice(0, newline).split(' ').map(Number)
       const text = frame.slice(newline + 1)
-      const lines = text.split(/\r\n|\r|\n/)
+      if (text !== previous) lines = text.split(/\r\n|\r|\n/)
       // Editor columns are bytes; LSP positions count UTF-16 code units.
       const before = Buffer.from(lines[line]).subarray(0, column).toString()
       const prefix = /[A-Za-z_0-9]*$/.exec(before)[0]
-      if (++version === 1) {
+      if (previous === undefined) {
         await send({ method: 'textDocument/didOpen', params: {
           textDocument: { uri, languageId, version, text },
         } })
-      } else {
+      } else if (text !== previous) {
+        version++
         const change = { text }
         // Replace the entire previous document in one ranged edit.
         if (incremental) change.range = { start: { line: 0, character: 0 }, end }
@@ -119,6 +122,7 @@ async function run() {
           textDocument: { uri, version }, contentChanges: [change],
         } })
       }
+      previous = text
       end = { line: lines.length - 1, character: lines.at(-1).length }
       const result = await request('textDocument/completion', {
         textDocument: { uri }, position: { line, character: before.length },

@@ -3624,12 +3624,19 @@ fn vro_frame(x voidptr) {
 		vro_exit(x)
 	}
 	$if macos || linux {
-		// Wake on input instead of sleeping through keystrokes. Only background
-		// replies need a frame deadline; resize signals interrupt poll.
-		mut input := C.pollfd{ fd: 0, events: i16(C.POLLIN) }
-		timeout := if app.lsp_request != none || app.emmet_install != none { 8 } else { 100 }
-		if C.poll(&input, 1, timeout) > 0 && input.revents & (C.POLLHUP | C.POLLERR | C.POLLNVAL) != 0 {
-			vro_exit(x)
+		// A negative descriptor is ignored until a language server is active.
+		wake := if session := app.lsp_session { session.wake.read_fd } else { -1 }
+		mut fds := [C.pollfd{ fd: 0, events: i16(C.POLLIN) },
+			C.pollfd{ fd: wake, events: i16(C.POLLIN) }]!
+		timeout := if app.emmet_install != none { 8 } else { 100 }
+		if C.poll(&fds[0], 2, timeout) > 0 {
+			if fds[0].revents & (C.POLLHUP | C.POLLERR | C.POLLNVAL) != 0 {
+				vro_exit(x)
+			}
+			if fds[1].revents & C.POLLIN != 0 {
+				mut signals := [64]u8{}
+				C.read(wake, &signals[0], signals.len)
+			}
 		}
 	}
 }

@@ -13,6 +13,7 @@ struct LspRequest {
 struct LspSession {
 	buffer   int
 	filename string
+	wake     os.Pipe
 	jobs     chan LspRequest = chan LspRequest{cap: 1}
 	done     chan bool       = chan bool{cap: 1}
 }
@@ -119,7 +120,8 @@ fn app_start_lsp(mut app VroApp, status_only bool) bool {
 		}
 	}
 	if app.lsp_session == none {
-		session := LspSession{ buffer: idx, filename: e.filename }
+		wake := os.pipe() or { return false }
+		session := LspSession{ buffer: idx, filename: e.filename, wake: wake }
 		app.lsp_session = session
 		spawn lsp_worker(session, cmd)
 	}
@@ -153,12 +155,18 @@ fn lsp_worker(session LspSession, cmd []string) {
 	mut p := os.new_process('')
 	defer {
 		lsp_close(mut p)
+		mut wake := session.wake
+		wake.close()
 		session.done <- true
 	}
 	for {
 		request := <-session.jobs or { return }
 		if session.jobs.closed { return }
 		lsp_complete(mut p, session, request, cmd)
+		$if macos || linux {
+			// Publish the reply before waking the terminal, even for a cancelled request.
+			session.wake.write_string('!') or {}
+		}
 	}
 }
 
@@ -206,17 +214,24 @@ fn lsp_complete(mut p os.Process, session LspSession, request LspRequest, cmd []
 	writer := spawn os.fd_write(p.stdio_fd[0], request.input)
 	mut output := ''
 	for !session.jobs.closed && request.started.elapsed() < 5 * time.second && p.is_alive() {
-		if p.is_pending(.stdout) {
-			chunk := p.stdout_read()
-			if chunk == '' { break }
-			output += chunk
-			if output == '\n' || output.ends_with('\n\n') {
-				writer.wait()
-				reply.names = output.trim_right('\n')
-				return
+		$if macos || linux {
+			// Bound the wait so switching files can still stop a stalled server.
+			mut output_fd := C.pollfd{ fd: p.stdio_fd[1], events: i16(C.POLLIN) }
+			if C.poll(&output_fd, 1, 10) <= 0 { continue }
+		} $else {
+			if !p.is_pending(.stdout) {
+				time.sleep(time.millisecond)
+				continue
 			}
 		}
-		time.sleep(time.millisecond)
+		chunk := p.stdout_read()
+		if chunk == '' { break }
+		output += chunk
+		if output == '\n' || output.ends_with('\n\n') {
+			writer.wait()
+			reply.names = output.trim_right('\n')
+			return
+		}
 	}
 	lsp_close(mut p)
 	writer.wait()
