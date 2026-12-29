@@ -3,6 +3,7 @@ module main
 import os
 import strings
 import term.ui as tui
+import time
 
 fn strip_ansi(s string) string {
 	mut out := strings.new_builder(s.len)
@@ -25,7 +26,7 @@ fn strip_ansi(s string) string {
 }
 
 fn test_vro_version() {
-	assert vro_version == '1.2.3'
+	assert vro_version == '1.3.0'
 }
 
 fn test_syntax_name_for_ext() {
@@ -53,6 +54,20 @@ fn test_hl_carry_multiline_block_comment() {
 	assert c[0] == true
 	c = hl_carry_row(mut syn, '*/ close', c)
 	assert c[0] == false
+
+	mut e := EditorConfig{
+		hl_syn: syn
+	}
+	editor_load_buffer_content(mut e, 'first\nsecond\n/open\ninside\n*/\noutside')
+	editor_ensure_hl_carry(mut e)
+	e.cy = 2
+	e.cx = 1
+	editor_insert_char(mut e, `*`)
+	e.cy = 0
+	editor_insert_char(mut e, `x`)
+	editor_ensure_hl_carry(mut e)
+	assert e.hl_carry_enter[3][0]
+	assert !e.hl_carry_enter[5][0]
 }
 
 fn setup_test_v_syntax_dir() !(string, string) {
@@ -462,6 +477,75 @@ fn test_tui_backspace_ascii8_maps_to_delete() {
 		ascii: 8
 	}
 	assert tui_key_to_editor_key(&ev) == int(`\x7f`)
+}
+
+fn wait_for_lsp(mut app VroApp) {
+	watch := time.new_stopwatch()
+	for app.lsp_request != none && watch.elapsed() < time.second {
+		app_poll_lsp(mut app, false)
+		time.sleep(time.millisecond)
+	}
+	assert app.lsp_request == none
+}
+
+fn test_auto_lsp_falls_back_and_respects_buffer_override() {
+	$if windows {
+		return
+	}
+	path := os.getenv('PATH')
+	defer { os.setenv('PATH', path, true) }
+	os.setenv('PATH', '', true)
+	mut app := vro_app_new()
+	app.buffers[0].filename = 'component.TSX'
+	editor_load_buffer_content(mut app.buffers[0], 'alpha al')
+	app.buffers[0].cx = 8
+	for command in ['lsp', 'lsp off', 'lsp auto'] {
+		assert app_run_command(mut app, command)
+		wait_for_lsp(mut app)
+		if command == 'lsp off' {
+			assert app.buffers[0].statusmsg.starts_with('LSP off')
+		} else {
+			assert app.buffers[0].statusmsg.contains('typescript-language-server not found')
+		}
+	}
+	assert app_process_key(mut app, ctrl_key(`n`), '')
+	wait_for_lsp(mut app)
+	assert editor_rows_to_string(app.buffers[0]) == 'alpha alpha'
+}
+
+fn test_completion_picker_previews_without_editing_and_accepts_once() {
+	mut e := EditorConfig{ screenrows: 4, screencols: 80 }
+	original := 'window width winner\nwi;'
+	editor_load_buffer_content(mut e, original)
+	e.cy = 1
+	e.cx = 2
+	assert editor_process_key(mut e, ctrl_key(`n`), '')
+	assert strip_ansi(editor_build_screen(mut e)).contains('> width')
+	assert editor_process_key(mut e, key_arrow_up, '')
+	assert strip_ansi(editor_build_screen(mut e)).contains('> winner')
+	assert editor_process_key(mut e, int(`\x1b`), '')
+	assert editor_rows_to_string(e) == original
+	assert e.dirty == 0
+	assert editor_process_key(mut e, ctrl_key(`n`), '')
+	assert editor_process_key(mut e, key_arrow_down, '')
+	assert editor_process_key(mut e, int(`\t`), '')
+	assert editor_rows_to_string(e) == 'window width winner\nwindow;'
+	assert editor_process_key(mut e, ctrl_key(`z`), '')
+	assert editor_rows_to_string(e) == original
+}
+
+fn test_ctrl_n_preserves_text_in_same_terminal_read() {
+	mut app := vro_app_new()
+	editor_load_buffer_content(mut app.buffers[0], 'alpha al')
+	app.buffers[0].cx = 8
+	vro_event(&tui.Event{
+		typ:       .key_down
+		code:      .n
+		modifiers: .ctrl
+		ascii:     14
+		utf8:      '\x0eZ'
+	}, &app)
+	assert editor_rows_to_string(app.buffers[0]) == 'alpha alphaZ'
 }
 
 fn test_csi_u_escape_maps_to_escape_key() {

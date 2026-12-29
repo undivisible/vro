@@ -98,10 +98,11 @@ After you publish a release tag (e.g. `v1.0.0`), refresh the tap: `./scripts/pri
 - `Ctrl-Q`: quit (if unsaved: three presses to force quit; wheel/mouse no longer resets the counter)
 - `Ctrl-F`: search
 - `Ctrl-E`: command bar
-- `Ctrl-N`: cycle buffer word completions (longer words sharing prefix)
+- `Ctrl-N`: insert a unique match or show a completion list. Use Up/Down or `Ctrl-N` to select, Tab or Enter to insert, and Esc to cancel.
 - `Ctrl-C` / `Ctrl-X` / `Ctrl-V`: copy, cut, and paste with the system clipboard, falling back to vro's internal clipboard
 - `Ctrl-Z` / `Ctrl-Y`: undo and redo
-- `Tab`: indent with spaces; on `.html`/`.htm` buffers, expands a lone tag at end-of-line (emmet-lite)
+- `Tab`: expand an Emmet abbreviation when configured, expand a lone HTML tag, or indent with spaces
+- In `.v` and `.vsh` files, typing `(`, `[`, `{`, `'` or `"` inserts its partner. Type the closer to step over it or press Backspace inside an empty pair to remove both.
 - `Backspace` / `Delete`: delete character, or delete selected text
 - `Ctrl-Delete`: delete next word
 - `Ctrl-W` / `Option-Delete`: delete previous word
@@ -110,10 +111,31 @@ After you publish a release tag (e.g. `v1.0.0`), refresh the tap: `./scripts/pri
 - `Enter`: new line
 - Mouse: terminals with SGR mode (most modern terminals): left click moves cursor; drag selects text; double-click selects word; triple-click selects sentence; wheel scrolls (`VRO_NO_MOUSE=1` disables)
 
+## Optional Emmet expansion
+
+Press `Ctrl-E`, type `emmet`, and press Enter. On macOS and Linux, vro uses [Bun](https://bun.sh) to install the pinned [Emmet](https://github.com/emmetio/emmet) package in `$XDG_DATA_HOME/vro` (default `~/.local/share/vro`). This runs in the background and applies to future sessions. Run `emmet` again to check readiness. Opening a file or pressing Tab never installs packages.
+
+Type `ul>li.item$*3` and press Tab to create a list with three numbered classes. In a `.css` file, `m10` expands to `margin: 10px;`. The cursor lands in the first field or at the end. Ctrl-Z undoes the whole expansion.
+
+Supported files: HTML, HTM, JSX, TSX, CSS, SCSS, Less, Sass and Stylus. Set `VRO_EMMET` to an empty string to disable expansion or to an absolute path to override the installed adapter. Only use a trusted executable. It receives the syntax and the current line up to the cursor without leading indentation (1024-byte input limit). It returns the expanded text with one `0x01` byte marking the cursor. On failure, timeout (500 ms), or output of 4096 bytes or more, Tab expands a lone HTML tag or indents as usual.
+
+## Local language servers
+
+On macOS and Linux, `Ctrl-N` automatically looks for Bun and a matching local language server in absolute directories on `PATH`. Opening files and typing do not start servers. To check detection without sending text, press `Ctrl-E` and enter `lsp`. Nothing is installed automatically.
+
+vro looks for `clangd` (C, C++ and Objective-C), `typescript-language-server` (JS/TS including JSX and TSX), `pyright-langserver` (Python), `v-analyzer` (V/VSH), `gopls` (Go), `rust-analyzer` (Rust), `zls` (Zig), `lua-language-server` (Lua), `vscode-html-language-server` (HTML) and `vscode-css-language-server` (CSS, SCSS and Less).
+
+Use trusted servers: `Ctrl-N` sends the current buffer, including unsaved text, to the server. The first request starts a server in the background. Later requests reuse it and send the latest text. Switching files, changing the LSP setting, running `lsp off` or quitting stops the server.
+
+Browsing the list leaves the text unchanged until you accept a match. Typing or moving discards pending results. If Bun or the server is missing, the server fails, returns no matches or takes over five seconds, vro tries buffer words. Only plain identifiers are supported, without snippets, imports or other edits.
+
 ## Command Bar
 
 Press `Ctrl-E`, then type a command:
 
+- `emmet` installs or checks the optional Emmet adapter
+- `lsp` shows the server, `lsp off` uses only buffer words, and `lsp auto` restores detection for this buffer
+- `lsp <server> [args]` overrides detection, e.g. `lsp pylsp`. Arguments are separated by whitespace, without shell expansion.
 - `open <path>` or `o <path>` (`open!` / `o!` discards unsaved changes)
 - `right <path>` / `left <path>` / `top <path>` / `bottom <path>` opens a file in a split
 - `buffer <n|path>` or `b <n|path>` switches the active pane to an open buffer

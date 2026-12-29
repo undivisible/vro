@@ -5,12 +5,27 @@ import os
 import term.ui as tui
 import strings
 import time
+import math { min, max }
 
 $if !headless ? {
 	import clipboard
 }
 
-const vro_version = '1.2.3'
+$if macos || linux {
+	#include <poll.h>
+	struct C.pollfd {
+		fd      int
+		events  i16
+		revents i16
+	}
+	$if macos {
+		fn C.poll(fds &C.pollfd, nfds u32, timeout int) int
+	} $else {
+		fn C.poll(fds &C.pollfd, nfds uint, timeout int) int
+	}
+}
+
+const vro_version = '1.3.0'
 
 const tab_stop = 4
 const quit_times = 3
@@ -183,10 +198,12 @@ mut:
 	hl_carry_lines      int
 	hl_carry_rules      int
 	hl_carry_valid      bool
-	hl_carry_dirty_from int = -1 // >=0: suffix rebuild from this row (same row count as cache)
-	// buffer word completion (Ctrl-N)
+	hl_carry_dirty_from int = -1
+	hl_carry_dirty_last int
+	// Local server or buffer word completion (Ctrl-N)
+	lsp_off           bool
+	lsp               []string
 	complete_active   bool
-	complete_prefix   string
 	complete_matches  []string
 	complete_idx      int
 	complete_start_cx int
@@ -291,8 +308,12 @@ fn editor_hl_carry_mark_dirty_tail(mut e EditorConfig, row int) {
 	if r >= e.rows.len {
 		r = e.rows.len - 1
 	}
-	if e.hl_carry_dirty_from < 0 || r < e.hl_carry_dirty_from {
+	if e.hl_carry_dirty_from < 0 {
 		e.hl_carry_dirty_from = r
+		e.hl_carry_dirty_last = r
+	} else {
+		e.hl_carry_dirty_from = min(e.hl_carry_dirty_from, r)
+		e.hl_carry_dirty_last = max(e.hl_carry_dirty_last, r)
 	}
 }
 
@@ -430,6 +451,7 @@ fn editor_snapshot(e EditorConfig) EditorSnapshot {
 }
 
 fn editor_restore_snapshot(mut e EditorConfig, snap EditorSnapshot) {
+	editor_complete_reset(mut e)
 	editor_load_buffer_content(mut e, snap.text)
 	e.trailing_nl = snap.trailing_nl
 	e.cx = snap.cx
@@ -708,6 +730,8 @@ fn editor_open(mut e EditorConfig, filename string) ! {
 fn editor_open_into_buffer(mut e EditorConfig, filename string) ! {
 	e.hl_cache_path = ''
 	content := os.read_file(filename)!
+	editor_complete_reset(mut e)
+	e.lsp = []string{}
 	editor_load_buffer_content(mut e, content)
 	e.filename = filename
 	e.cx = 0
@@ -968,20 +992,19 @@ fn editor_ensure_hl_carry(mut e EditorConfig) {
 	if e.hl_carry_valid && e.hl_carry_dirty_from >= 0 && e.hl_carry_lines == e.rows.len
 		&& e.hl_carry_rules == rl && e.hl_carry_enter.len == e.rows.len
 		&& e.hl_carry_dirty_from < e.rows.len {
-		tf := e.hl_carry_dirty_from
-		mut carry := []bool{len: rl, init: false}
-		for ri in 0 .. rl {
-			carry[ri] = e.hl_carry_enter[tf][ri]
-		}
-		for li in tf .. e.rows.len {
-			mut snap := []bool{len: rl, init: false}
-			for ri in 0 .. rl {
-				snap[ri] = carry[ri]
-			}
-			e.hl_carry_enter[li] = snap
-			line := e.rows[li].render.bytestr()
-			carry = hl_carry_row(mut e.hl_syn, line, carry)
+		for li in e.hl_carry_dirty_from .. e.rows.len {
 			e.rows[li].hl_cached = false
+			if li + 1 == e.rows.len {
+				break
+			}
+			line := e.rows[li].render.bytestr()
+			next := hl_carry_row(mut e.hl_syn, line, e.hl_carry_enter[li])
+			// Several edits can arrive before a frame. Only reuse the untouched
+			// suffix once its incoming multiline state matches the previous frame.
+			if li >= e.hl_carry_dirty_last && next == e.hl_carry_enter[li + 1] {
+				break
+			}
+			e.hl_carry_enter[li + 1] = next
 		}
 		e.hl_carry_dirty_from = -1
 		return
@@ -1156,6 +1179,8 @@ fn editor_status_footer_parts(mut e EditorConfig) (string, string) {
 	mut raw_left := ''
 	if e.command_mode {
 		raw_left = e.command_buffer
+	} else if e.complete_active {
+		raw_left = '${e.complete_idx + 1}/${e.complete_matches.len}  Up/Down select  Tab accept  Esc cancel'
 	} else if time.now().unix() - e.statusmsg_time < 3 {
 		raw_left = e.statusmsg
 	}
@@ -1178,6 +1203,15 @@ fn editor_status_footer_parts(mut e EditorConfig) (string, string) {
 		ui_sanitize_display('${filename}${modified} ${wc}w L${line_no}/${total_lines} C${col_no}')
 	} else {
 		ui_sanitize_display('${filename}${modified} L${line_no}/${total_lines} C${col_no} ${wc}w')
+	}
+	if e.complete_active && !e.command_mode && left_full.len + right.len >= e.screencols {
+		position := '${e.complete_idx + 1}/${e.complete_matches.len}'
+		for hint in [left_full, '${position}  Tab accept  Esc cancel', position] {
+			if hint.len <= e.screencols {
+				return hint, ''
+			}
+		}
+		return '', ''
 	}
 	return left_full, right
 }
@@ -1239,6 +1273,33 @@ fn editor_draw_status_bar(mut e EditorConfig, mut ab strings.Builder) {
 	editor_append_status_line(mut e, mut ab)
 }
 
+fn editor_draw_completions(e EditorConfig, mut ab strings.Builder, top int, left int) {
+	if !e.complete_active || e.command_mode || e.screenrows < 2 || e.screencols < 4 {
+		return
+	}
+	y := e.cy - e.rowoff
+	if y < 0 || y >= e.screenrows { return }
+	below := e.screenrows - y - 1
+	count := min(6, min(e.complete_matches.len, max(y, below)))
+	row := if below >= count { top + y + 1 } else { top + y - count }
+	first := min(max(0, e.complete_idx - count / 2), e.complete_matches.len - count)
+	mut width := 0
+	for name in e.complete_matches[first..first + count] {
+		width = max(width, name.len)
+	}
+	width = min(width, e.screencols - 3)
+	x := editor_line_gutter_width(e) + e.rx - e.coloff - (e.cx - e.complete_start_cx)
+	col := left + min(max(0, x - 2), e.screencols - width - 3)
+	for i in first .. first + count {
+		name := e.complete_matches[i]
+		ab.write_string(term_move(row + i - first, col))
+		ab.write_string(if i == e.complete_idx { '\x1b[7m> ' } else { '\x1b[40;37m  ' })
+		ab.write_string(name[..min(name.len, width)])
+		ab.write_string(' '.repeat(max(0, width - name.len) + 1))
+		ab.write_string('\x1b[0m')
+	}
+}
+
 fn editor_build_screen(mut e EditorConfig) string {
 	editor_scroll(mut e)
 
@@ -1247,6 +1308,7 @@ fn editor_build_screen(mut e EditorConfig) string {
 	ab.write_string('\x1b[H')
 	editor_draw_rows(mut e, mut ab)
 	editor_draw_status_bar(mut e, mut ab)
+	editor_draw_completions(e, mut ab, 1, 1)
 	mut cursor_y := (e.cy - e.rowoff) + 1
 	mut cursor_x := editor_line_gutter_width(e) + (e.rx - e.coloff) + 1
 	mut cursor_visible := cursor_y >= 1 && cursor_y <= e.screenrows && cursor_x >= 1
@@ -1330,6 +1392,7 @@ fn editor_draw_at(mut e EditorConfig, mut ab strings.Builder, rect PaneRect) Scr
 	}
 	ab.write_string(term_move(rect.row + e.screenrows, rect.col))
 	editor_draw_status_bar(mut e, mut ab)
+	editor_draw_completions(e, mut ab, rect.row, rect.col)
 	mut cursor_y := rect.row + (e.cy - e.rowoff)
 	mut cursor_x := rect.col + editor_line_gutter_width(e) + (e.rx - e.coloff)
 	mut cursor_visible := cursor_y >= rect.row && cursor_y < rect.row + e.screenrows
@@ -1733,7 +1796,7 @@ fn editor_run_command(mut e EditorConfig, input string) bool {
 			editor_set_status_message(mut e, 'Moved to line ${target + 1}')
 		}
 		'help' {
-			msg := 'open/o right/left/top/bottom buffer/b bnext/bprev close git refresh write/save find goto/g syntax quit'
+			msg := 'emmet lsp open/o right/left/top/bottom buffer/b bnext/bprev close git refresh write/save find goto/g syntax quit'
 			editor_set_status_message(mut e, msg)
 		}
 		'syntax' {
@@ -1758,15 +1821,9 @@ fn editor_run_command(mut e EditorConfig, input string) bool {
 
 fn editor_complete_reset(mut e EditorConfig) {
 	e.complete_active = false
-	e.complete_prefix = ''
 	e.complete_matches = []string{}
 	e.complete_idx = 0
 	e.complete_start_cx = 0
-}
-
-fn is_html_filename(fname string) bool {
-	ext := os.file_ext(fname).to_lower()
-	return ext == '.html' || ext == '.htm'
 }
 
 fn emmet_is_void(tag string) bool {
@@ -1799,14 +1856,22 @@ fn indent_inner_spaces(n int) string {
 }
 
 fn editor_try_emmet_tab(mut e EditorConfig) bool {
-	if !is_html_filename(e.filename) {
+	if e.selection_active || e.cy >= e.rows.len {
 		return false
 	}
-	if e.cy >= e.rows.len {
-		return false
+	syntax := match os.file_ext(e.filename).to_lower() {
+		'.html', '.htm' { 'html' }
+		'.jsx', '.tsx' { 'jsx' }
+		'.css', '.scss', '.less' { 'css' }
+		'.sass' { 'sass' }
+		'.styl', '.stylus' { 'stylus' }
+		else { return false }
 	}
 	line := e.rows[e.cy].chars.bytestr()
-	if e.cx != line.len {
+	if editor_expand_emmet(mut e, line, syntax) {
+		return true
+	}
+	if syntax != 'html' || e.cx != line.len {
 		return false
 	}
 	mut start := e.cx
@@ -2080,7 +2145,7 @@ fn editor_delete_line_before_cursor(mut e EditorConfig) {
 	editor_hl_carry_mark_dirty_tail(mut e, e.cy)
 }
 
-fn editor_collect_buffer_words(e EditorConfig) []string {
+fn editor_collect_buffer_words(e EditorConfig, prefix string) []string {
 	mut seen := map[string]bool{}
 	mut out := []string{}
 	for row in e.rows {
@@ -2096,7 +2161,7 @@ fn editor_collect_buffer_words(e EditorConfig) []string {
 				j++
 			}
 			w := line[i..j]
-			if w.len > 0 && !seen[w] {
+			if w.len > prefix.len && w.starts_with(prefix) && !seen[w] {
 				seen[w] = true
 				out << w
 			}
@@ -2107,40 +2172,36 @@ fn editor_collect_buffer_words(e EditorConfig) []string {
 	return out
 }
 
-fn editor_cycle_word_completion(mut e EditorConfig) {
+fn editor_prepare_completion(mut e EditorConfig) {
 	if e.cy >= e.rows.len {
 		return
 	}
-	mut line := e.rows[e.cy].chars.bytestr()
-	if !e.complete_active {
+	line := e.rows[e.cy].chars.bytestr()
+	if e.complete_matches.len == 0 {
 		start, end := word_bounds_before_cx(line, e.cx)
 		if start == end {
 			editor_set_status_message(mut e, 'No word at cursor')
 			return
 		}
 		prefix := line[start..end]
-		e.complete_prefix = prefix
 		e.complete_start_cx = start
-		e.complete_matches = []string{}
-		allw := editor_collect_buffer_words(e)
-		for w in allw {
-			if w.len > prefix.len && w.starts_with(prefix) {
-				e.complete_matches << w
-			}
-		}
+		e.complete_matches = editor_collect_buffer_words(e, prefix)
 		if e.complete_matches.len == 0 {
 			editor_set_status_message(mut e, 'No completions')
 			e.complete_active = false
 			return
 		}
-		e.complete_active = true
-		e.complete_idx = -1
 	}
-	e.complete_idx = (e.complete_idx + 1) % e.complete_matches.len
+	e.complete_idx = 0
+	e.complete_active = true
+	editor_set_status_message(mut e, '')
+}
+
+fn editor_accept_completion(mut e EditorConfig) {
 	repl := e.complete_matches[e.complete_idx]
 	start := e.complete_start_cx
 	old_end := e.cx
-	line = e.rows[e.cy].chars.bytestr()
+	line := e.rows[e.cy].chars.bytestr()
 	if old_end < start || old_end > line.len {
 		editor_complete_reset(mut e)
 		return
@@ -2156,7 +2217,8 @@ fn editor_cycle_word_completion(mut e EditorConfig) {
 	e.dirty++
 	e.words_dirty = true
 	editor_hl_carry_mark_dirty_tail(mut e, e.cy)
-	editor_set_status_message(mut e, 'complete ${e.complete_idx + 1}/${e.complete_matches.len}')
+	editor_complete_reset(mut e)
+	editor_set_status_message(mut e, 'Completed ${repl}')
 }
 
 fn editor_mouse_pos(mut e EditorConfig, term_row int, term_col int) CursorPos {
@@ -2477,6 +2539,17 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 		}
 		return editor_prompt_key(mut e, c)
 	}
+	if e.complete_active {
+		if c in [ctrl_key(`n`), key_arrow_down, key_arrow_up] {
+			n := e.complete_matches.len
+			e.complete_idx = (e.complete_idx + if c == key_arrow_up { n - 1 } else { 1 }) % n
+			return true
+		}
+		if c !in [int(`\t`), int(`\r`), int(`\n`)] {
+			editor_complete_reset(mut e)
+			if c == int(`\x1b`) { return true }
+		}
+	}
 	if c == ctrl_key(`q`) {
 		return editor_handle_ctrl_q(mut e)
 	}
@@ -2562,6 +2635,11 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 		else {}
 	}
 
+	if c == ctrl_key(`n`) {
+		e.follow_cursor = true
+		editor_prepare_completion(mut e)
+		if e.complete_matches.len != 1 { return true }
+	}
 	snap_before := editor_snapshot(e)
 	dirty_before := e.dirty
 	match c {
@@ -2579,18 +2657,13 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 				editor_insert_text(mut e, paste_text)
 			}
 		}
-		int(`\r`), int(`\n`) {
+		int(`\r`), int(`\n`), int(`\t`), ctrl_key(`n`) {
 			e.follow_cursor = true
-			editor_complete_reset(mut e)
-			editor_insert_newline(mut e)
-		}
-		ctrl_key(`n`) {
-			e.follow_cursor = true
-			editor_cycle_word_completion(mut e)
-		}
-		int(`\t`) {
-			e.follow_cursor = true
-			if !editor_try_emmet_tab(mut e) {
+			if e.complete_active {
+				editor_accept_completion(mut e)
+			} else if c != int(`\t`) {
+				editor_insert_newline(mut e)
+			} else if !editor_try_emmet_tab(mut e) {
 				editor_insert_tab_or_spaces(mut e)
 			}
 		}
@@ -2605,7 +2678,9 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 			if c == key_del && !e.selection_active {
 				editor_move_cursor(mut e, key_arrow_right)
 			}
-			editor_del_char(mut e)
+			if c == key_del || !editor_try_pair_backspace(mut e) {
+				editor_del_char(mut e)
+			}
 		}
 		key_delete_word_backward, ctrl_key(`w`) {
 			e.follow_cursor = true
@@ -2628,14 +2703,13 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 			editor_delete_line_before_cursor(mut e)
 		}
 		else {
-			if text.len > 0 {
+			if text.len > 0 || (c >= 32 && c <= 126) {
 				e.follow_cursor = true
 				editor_complete_reset(mut e)
-				editor_insert_text(mut e, text)
-			} else if c >= 32 && c <= 126 {
-				e.follow_cursor = true
-				editor_complete_reset(mut e)
-				editor_insert_char(mut e, u8(c))
+				typed := if text.len > 0 { text } else { u8(c).ascii_str() }
+				if typed.len != 1 || !editor_try_pair(mut e, typed[0]) {
+					editor_insert_text(mut e, typed)
+				}
 			}
 		}
 	}
@@ -2655,14 +2729,17 @@ fn editor_process_key(mut e EditorConfig, c int, text string) bool {
 
 struct VroApp {
 mut:
-	tui          &tui.Context = unsafe { nil }
-	buffers      []EditorConfig
-	panes        []EditorPane
-	active_pane  int
-	screenrows   int
-	screencols   int
-	needs_redraw bool = true
-	should_quit  bool
+	lsp_session   ?LspSession
+	lsp_request   ?LspRequest
+	emmet_install ?&os.Process
+	tui           &tui.Context = unsafe { nil }
+	buffers       []EditorConfig
+	panes         []EditorPane
+	active_pane   int
+	screenrows    int
+	screencols    int
+	needs_redraw  bool = true
+	should_quit   bool
 }
 
 fn editor_new() EditorConfig {
@@ -2796,6 +2873,15 @@ fn app_run_command(mut app VroApp, input string) bool {
 		return true
 	}
 	match cmd {
+		'lsp' {
+			app_configure_lsp(mut app, args)
+			return true
+		}
+		'emmet' {
+			msg := app_install_emmet(mut app, args) or { err.msg() }
+			app_set_status_message(mut app, msg)
+			return true
+		}
 		'left' {
 			return app_split_open(mut app, .left, args)
 		}
@@ -3115,6 +3201,9 @@ fn app_mouse_scroll(mut app VroApp, row int, col int, dir tui.Direction) {
 
 fn app_process_key(mut app VroApp, key int, text string) bool {
 	idx := app_active_buffer_index(app)
+	if key == ctrl_key(`n`) && app_start_lsp(mut app, false) {
+		return true
+	}
 	keep := editor_process_key(mut app.buffers[idx], key, text)
 	if !keep {
 		return false
@@ -3408,6 +3497,11 @@ fn editor_process_local_termui_bytes(mut e EditorConfig, text string) bool {
 
 fn vro_event(ev &tui.Event, x voidptr) {
 	mut app := unsafe { &VroApp(x) }
+	// Never apply a reply after the user edits, moves, or switches panes.
+	if app.lsp_request != none && ev.typ in [.key_down, .mouse_down, .mouse_drag, .mouse_up,
+		.mouse_scroll] {
+		app_poll_lsp(mut app, true)
+	}
 	match ev.typ {
 		.key_down {
 			mut keep_running := true
@@ -3424,6 +3518,13 @@ fn vro_event(ev &tui.Event, x voidptr) {
 				key := tui_key_to_editor_key(ev)
 				text := tui_key_text(ev)
 				keep_running = app_process_key(mut app, key, text)
+				// term.ui can deliver Ctrl-N and subsequent typing in one read.
+				if ev.utf8.len > 1 && ev.utf8[0] == ctrl_key(`n`) {
+					if app.lsp_request != none {
+						app_poll_lsp(mut app, true)
+					}
+					keep_running = app_process_local_termui_bytes(mut app, ev.utf8[1..])
+				}
 			}
 			if !keep_running {
 				app.should_quit = true
@@ -3476,6 +3577,13 @@ fn vro_apply_mouse_mode() {
 }
 
 fn vro_init(_ voidptr) {
+	// A cancelled helper can exit while the document pipe is being written.
+	os.signal_ignore(.pipe)
+	$if macos {
+		// Older term.ui versions register Linux SIGTSTP (20) on macOS, where
+		// it is SIGCHLD. Finishing a helper must not pause the terminal.
+		os.signal_opt(unsafe { os.Signal(C.SIGCHLD) }, fn (_ os.Signal) {}) or {}
+	}
 	vro_apply_mouse_mode()
 }
 
@@ -3485,24 +3593,44 @@ fn vro_cleanup(_ voidptr) {
 }
 
 fn vro_exit(x voidptr) {
+	mut app := unsafe { &VroApp(x) }
+	app.should_quit = true
+	app_stop_lsp(mut app)
 	vro_cleanup(x)
 	exit(0)
 }
 
 fn vro_frame(x voidptr) {
 	mut app := unsafe { &VroApp(x) }
-	app_sync_terminal_size(mut app, app.tui.window_width, app.tui.window_height)
-	if !app.needs_redraw {
-		if app.should_quit {
-			vro_exit(x)
+	if session := app.lsp_session {
+		idx := app_active_buffer_index(app)
+		if idx != session.buffer || app.buffers[idx].filename != session.filename {
+			app_stop_lsp(mut app)
 		}
-		return
 	}
-	app.tui.write(app_build_screen(mut app))
-	app.tui.flush()
-	app.needs_redraw = false
+	if app.lsp_request != none {
+		app_poll_lsp(mut app, false)
+	}
+	if app.emmet_install != none {
+		app_poll_emmet(mut app)
+	}
+	app_sync_terminal_size(mut app, app.tui.window_width, app.tui.window_height)
+	if app.needs_redraw {
+		app.tui.write(app_build_screen(mut app))
+		app.tui.flush()
+		app.needs_redraw = false
+	}
 	if app.should_quit {
 		vro_exit(x)
+	}
+	$if macos || linux {
+		// Wake on input instead of sleeping through keystrokes. Only background
+		// replies need a frame deadline; resize signals interrupt poll.
+		mut input := C.pollfd{ fd: 0, events: i16(C.POLLIN) }
+		timeout := if app.lsp_request != none || app.emmet_install != none { 8 } else { 100 }
+		if C.poll(&input, 1, timeout) > 0 && input.revents & (C.POLLHUP | C.POLLERR | C.POLLNVAL) != 0 {
+			vro_exit(x)
+		}
 	}
 }
 
@@ -3524,16 +3652,18 @@ fn print_vro_help() {
 	println('  Ctrl-F  find       Ctrl-E  command bar (:w, :q, :open, ...)')
 	println('  Ctrl-Z  undo       Ctrl-Y  redo')
 	println('  Ctrl-C  copy       Ctrl-X  cut')
-	println('  Ctrl-V  paste      Ctrl-N  next word completion')
+	println('  Ctrl-V  paste      Ctrl-N  complete from buffer or configured LSP')
+	println('  Ctrl-E  lsp (show detected server), lsp auto, lsp off or lsp <server> [args]')
 	println('  Ctrl-U  delete to line start')
 	println('  Ctrl-W / Option-Delete  delete previous word')
 	println('  Ctrl-Delete             delete next word')
 	println('  Shift-arrows select when the terminal sends them')
 	println('')
-	println('Editing: Tab indent; .html/.htm only: Tab expands tags at EOL (emmet-lite).')
+	println('Editing: Tab expands lone HTML tags or indents. V and VSH pair quotes and brackets.')
 	println('Line numbers in the left gutter. Mouse: drag select, double-click word, triple-click sentence.')
 	println('')
 	println('Env:')
+	println('  VRO_EMMET=/path/to/expand.js  override the adapter installed with Ctrl-E emmet')
 	println('  VRO_NO_MOUSE=1              disable mouse')
 	println('  VRO_NO_SYSTEM_CLIPBOARD=1   disable OS clipboard')
 	println('  NO_COLOR / VRO_NO_HL=1      disable highlighting')
@@ -3568,6 +3698,8 @@ fn main() {
 	mut app := &VroApp{}
 	vro_app_open_args(mut app, args[1..])
 
+	// On Unix poll provides the wait, so disable term.ui's extra frame sleep.
+	frame_rate := $if macos || linux { 1_000_000 } $else { 120 }
 	app.tui = tui.init(
 		user_data:            app
 		init_fn:              vro_init
@@ -3578,7 +3710,10 @@ fn main() {
 		hide_cursor:          false
 		capture_events:       true
 		buffer_size:          tui_buffer_size
-		frame_rate:           120
+		frame_rate:           frame_rate
+		// vro emits ANSI directly. Avoid term.ui's cursor-response probe, but
+		// leave its non-terminal error intact for redirected input/output.
+		skip_init_checks:     os.is_atty(0) != 0 && os.is_atty(1) != 0
 		use_alternate_buffer: true
 	)
 	app.tui.run() or {
