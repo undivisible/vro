@@ -685,9 +685,18 @@ fn editor_del_char(mut e EditorConfig) {
 }
 
 fn editor_rows_to_string(e EditorConfig) string {
-	mut sb := strings.new_builder(1024)
+	// Reserve one separator per row and space for the string terminator.
+	mut capacity := e.rows.len + 1
+	for row in e.rows {
+		capacity += row.chars.len
+	}
+	mut sb := strings.new_builder(capacity)
+	defer {
+		// str() returns an independent copy. Release the scratch space under -gc none.
+		unsafe { sb.free() }
+	}
 	for i, row in e.rows {
-		sb.write_string(row.chars.bytestr())
+		sb << row.chars
 		if i != e.rows.len - 1 {
 			sb.write_u8(`\n`)
 		}
