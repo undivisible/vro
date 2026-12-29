@@ -185,6 +185,7 @@ mut:
 	hl_carry_valid      bool
 	hl_carry_dirty_from int = -1 // >=0: suffix rebuild from this row (same row count as cache)
 	// Local server or buffer word completion (Ctrl-N)
+	lsp_off           bool
 	lsp               []string
 	complete_active   bool
 	complete_prefix   string
@@ -710,6 +711,8 @@ fn editor_open(mut e EditorConfig, filename string) ! {
 fn editor_open_into_buffer(mut e EditorConfig, filename string) ! {
 	e.hl_cache_path = ''
 	content := os.read_file(filename)!
+	editor_complete_reset(mut e)
+	e.lsp = []string{}
 	editor_load_buffer_content(mut e, content)
 	e.filename = filename
 	e.cx = 0
@@ -1733,10 +1736,6 @@ fn editor_run_command(mut e EditorConfig, input string) bool {
 				e.cx = e.rows[e.cy].chars.len
 			}
 			editor_set_status_message(mut e, 'Moved to line ${target + 1}')
-		}
-		'lsp' {
-			msg := editor_configure_lsp(mut e, args)
-			editor_set_status_message(mut e, msg)
 		}
 		'help' {
 			msg := 'emmet lsp open/o right/left/top/bottom buffer/b bnext/bprev close git refresh write/save find goto/g syntax quit'
@@ -2808,6 +2807,10 @@ fn app_run_command(mut app VroApp, input string) bool {
 		return true
 	}
 	match cmd {
+		'lsp' {
+			app_configure_lsp(mut app, args)
+			return true
+		}
 		'emmet' {
 			msg := app_install_emmet(mut app, args) or { err.msg() }
 			app_set_status_message(mut app, msg)
@@ -3132,9 +3135,7 @@ fn app_mouse_scroll(mut app VroApp, row int, col int, dir tui.Direction) {
 
 fn app_process_key(mut app VroApp, key int, text string) bool {
 	idx := app_active_buffer_index(app)
-	if key == ctrl_key(`n`) && !app.buffers[idx].command_mode && !app.buffers[idx].complete_active
-		&& app.buffers[idx].lsp.len > 0 {
-		app_start_lsp(mut app) or { app_set_status_message(mut app, err.msg()) }
+	if key == ctrl_key(`n`) && app_start_lsp(mut app, false) {
 		return true
 	}
 	keep := editor_process_key(mut app.buffers[idx], key, text)
@@ -3572,7 +3573,7 @@ fn print_vro_help() {
 	println('  Ctrl-Z  undo       Ctrl-Y  redo')
 	println('  Ctrl-C  copy       Ctrl-X  cut')
 	println('  Ctrl-V  paste      Ctrl-N  complete from buffer or configured LSP')
-	println('  Ctrl-E  lsp <server> [args] or lsp off (current buffer)')
+	println('  Ctrl-E  lsp (show detected server), lsp auto, lsp off or lsp <server> [args]')
 	println('  Ctrl-U  delete to line start')
 	println('  Ctrl-W / Option-Delete  delete previous word')
 	println('  Ctrl-Delete             delete next word')

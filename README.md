@@ -121,16 +121,19 @@ Supported files: HTML, HTM, JSX, TSX, CSS, SCSS, Less, Sass and Stylus. Set `VRO
 
 ## Local language servers
 
-With Bun and a trusted stdio language server installed on macOS or Linux, open a named file and press `Ctrl-E`. For C or C++, enter `lsp clangd --sync --background-index=false`. For TypeScript, try `lsp typescript-language-server --stdio`. Arguments are separated by whitespace, without shell expansion.
+On macOS and Linux, `Ctrl-N` automatically looks for Bun and a matching local language server in absolute directories on `PATH`. Opening files and typing do not start servers. To check detection without sending text, press `Ctrl-E` and enter `lsp`. Nothing is installed automatically.
 
-Press `Ctrl-N` to send the current buffer, including unsaved text, to the server. Press again to cycle matches. Each new request starts a fresh server and stops it after the reply. Typing or moving cancels the request. If the server fails, returns no matches or takes over five seconds, vro tries buffer words. Only plain identifiers are supported, without snippets, imports or other edits.
+vro looks for `clangd` (C, C++ and Objective-C), `typescript-language-server` (JS/TS including JSX and TSX), `pyright-langserver` (Python), `v-analyzer` (V/VSH), `gopls` (Go), `rust-analyzer` (Rust), `zls` (Zig), `lua-language-server` (Lua), `vscode-html-language-server` (HTML) and `vscode-css-language-server` (CSS, SCSS and Less).
+
+Use trusted servers: `Ctrl-N` sends the current buffer, including unsaved text, to the server. Press again to cycle matches. Each new request starts a fresh server in the background and stops it after the reply. Typing or moving cancels the request. If Bun or the server is missing, the server fails, returns no matches or takes over five seconds, vro tries buffer words. Only plain identifiers are supported, without snippets, imports or other edits.
 
 ## Command Bar
 
 Press `Ctrl-E`, then type a command:
 
 - `emmet` installs or checks the optional Emmet adapter
-- `lsp <server> [args]` sets completion for this buffer, `lsp` shows the setting, and `lsp off` restores buffer words
+- `lsp` shows the server, `lsp off` uses only buffer words, and `lsp auto` restores detection for this buffer
+- `lsp <server> [args]` overrides detection, e.g. `lsp pylsp`. Arguments are separated by whitespace, without shell expansion.
 - `open <path>` or `o <path>` (`open!` / `o!` discards unsaved changes)
 - `right <path>` / `left <path>` / `top <path>` / `bottom <path>` opens a file in a split
 - `buffer <n|path>` or `b <n|path>` switches the active pane to an open buffer

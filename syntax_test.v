@@ -3,6 +3,7 @@ module main
 import os
 import strings
 import term.ui as tui
+import time
 
 fn strip_ansi(s string) string {
 	mut out := strings.new_builder(s.len)
@@ -462,6 +463,40 @@ fn test_tui_backspace_ascii8_maps_to_delete() {
 		ascii: 8
 	}
 	assert tui_key_to_editor_key(&ev) == int(`\x7f`)
+}
+
+fn wait_for_lsp(mut app VroApp) {
+	watch := time.new_stopwatch()
+	for app.lsp_request != none && watch.elapsed() < time.second {
+		app_poll_lsp(mut app, false)
+		time.sleep(time.millisecond)
+	}
+	assert app.lsp_request == none
+}
+
+fn test_auto_lsp_falls_back_and_respects_buffer_override() {
+	$if windows {
+		return
+	}
+	path := os.getenv('PATH')
+	defer { os.setenv('PATH', path, true) }
+	os.setenv('PATH', '', true)
+	mut app := vro_app_new()
+	app.buffers[0].filename = 'component.TSX'
+	editor_load_buffer_content(mut app.buffers[0], 'alpha al')
+	app.buffers[0].cx = 8
+	for command in ['lsp', 'lsp off', 'lsp auto'] {
+		assert app_run_command(mut app, command)
+		wait_for_lsp(mut app)
+		if command == 'lsp off' {
+			assert app.buffers[0].statusmsg.starts_with('LSP off')
+		} else {
+			assert app.buffers[0].statusmsg.contains('typescript-language-server not found')
+		}
+	}
+	assert app_process_key(mut app, ctrl_key(`n`), '')
+	wait_for_lsp(mut app)
+	assert editor_rows_to_string(app.buffers[0]) == 'alpha alpha'
 }
 
 fn test_ctrl_n_preserves_text_in_same_terminal_read() {

@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 // bun --eval has no script name in argv.
 const [server, file, row, column, ...args] = process.argv.slice(1)
 const languages = {
-  h: 'c', cc: 'cpp', cxx: 'cpp', hh: 'cpp', hpp: 'cpp', hxx: 'cpp',
+  h: 'c', cc: 'cpp', cxx: 'cpp', hh: 'cpp', hpp: 'cpp', hxx: 'cpp', vsh: 'v',
   m: 'objective-c', mm: 'objective-cpp', cs: 'csharp', rs: 'rust',
   js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascriptreact',
   ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'typescriptreact',
